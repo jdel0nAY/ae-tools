@@ -69,6 +69,8 @@ const KNOWN_ERRORS = [
   [/ComfyUI nie odpowiada/i, () => 'ComfyUI is not answering. MatteDesk starts it on demand; it may still be booting.'],
   [/brakuje w[ęe]z[łl]a\s+([A-Za-z0-9_]+)/i, m => 'ComfyUI has no ' + m[1] + ' node. MatteDesk needs a ComfyUI with SAM 3.1 in its core ' +
     '(MatteDesk was tested on ComfyUI 0.44.2). Update ComfyUI, then check MatteDesk\'s Doctor.'],
+  [/Brak modelu ([^:]+):\s*(\S+)/i, m => 'MatteDesk cannot find the ' + m[1].trim() + ' model file (' + m[2] + ') in the models folder it ' +
+    'is set to. If ComfyUI has the file, point MatteDesk\'s models folder at ComfyUI\'s.'],
   [/przerwane przez u[żz]ytkownika/i, () => 'Cancelled.'],
   [/Obiekt istnieje/i, () => 'That object already exists in the shot.'],
   [/zaj[ęe]ty|trwa inne zadanie/i, () => 'MatteDesk is busy with another job.']
@@ -181,7 +183,7 @@ async function computeSteps(client, info, object, hooks, opts) {
   const good = pings.filter(x => x >= 0);
   return {
     ok,
-    error: settled.ok ? (job && job.error) || null : explain(settled.e.message),
+    error: settled.ok ? (job && job.error ? explain(job.error) : null) : explain(settled.e.message),
     job,
     seconds,
     workDir,

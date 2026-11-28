@@ -140,3 +140,8 @@ test('runCompute gives up when ComfyUI never comes up', () => withMock(
     await assert.rejects(flow.runCompute(client, INFO, { name: 'ball', prompt: 'red ball' }, {}, { pollMs: 20, comfyEveryMs: 10, comfyWaitMs: 60 }),
       e => /^ComfyUI is not answering/.test(e.message));
   }));
+
+test('explain covers a missing model file', () => {
+  const s = flow.explain('Brak modelu SAM 3.1: checkpoints/sam3.1_multiplex_fp16.safetensors – Doktor → „Zainstaluj” przy „Model: SAM 3.1”');
+  assert.match(s, /^MatteDesk cannot find the SAM 3\.1 model file \(checkpoints\/sam3\.1_multiplex_fp16\.safetensors\)/);
+});
