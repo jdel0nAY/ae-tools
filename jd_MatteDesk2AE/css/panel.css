@@ -1,0 +1,30 @@
+/* jd_MatteDesk2AE panel: follows After Effects' dark panel look. */
+:root{--bg:#232323;--panel:#2c2c2c;--line:#3a3a3a;--fg:#d6d6d6;--muted:#8d8d8d;--accent:#f47e20;--ok:#3fb28f;--bad:#e2625e;
+  --mono:Consolas,"Cascadia Mono",monospace}
+*{box-sizing:border-box}
+body{margin:0;padding:8px 10px 12px;background:var(--bg);color:var(--fg);font:12px/1.45 "Segoe UI",Tahoma,sans-serif;display:flex;flex-direction:column;gap:10px}
+header{display:flex;align-items:center;gap:6px;min-height:24px}
+header #srv{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dot{width:8px;height:8px;border-radius:50%;flex:0 0 auto}
+.dot.on{background:var(--ok)} .dot.off{background:var(--bad)} .dot.wait{background:var(--accent)}
+section{display:flex;flex-direction:column;gap:4px}
+section.row{flex-direction:row;gap:6px}
+label{color:var(--muted);font-size:11px}
+input[type=text]{width:100%;background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:2px;padding:4px 6px;font:inherit}
+button{background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:2px;padding:5px 10px;font:inherit;cursor:pointer}
+button:hover:not(:disabled){border-color:var(--accent)}
+button:disabled{opacity:.45;cursor:default}
+button.go{background:var(--accent);color:#141615;border-color:var(--accent);font-weight:600;flex:1}
+button.wide{width:100%}
+button:focus-visible,input:focus-visible{outline:1px solid var(--accent);outline-offset:1px}
+.muted{color:var(--muted)}
+.mono{font-family:var(--mono);font-size:11px}
+#layer{overflow-wrap:anywhere}
+#issues{margin:2px 0 0;padding-left:16px;color:var(--accent)}
+.bar{height:6px;background:var(--panel);border:1px solid var(--line);border-radius:2px;overflow:hidden}
+#fill{height:100%;width:0;background:var(--accent);transition:width .3s}
+#thumb{max-width:100%;border:1px solid var(--line);border-radius:2px;margin-top:4px}
+details summary{cursor:pointer;color:var(--muted)}
+details[open]{display:flex;flex-direction:column;gap:4px}
+#log{margin:0;max-height:160px;overflow:auto;white-space:pre-wrap;color:var(--muted);border-top:1px solid var(--line);padding-top:6px}
+@media (prefers-reduced-motion: reduce){#fill{transition:none}}
