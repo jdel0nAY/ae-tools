@@ -150,9 +150,12 @@
         ' ms; AE round trip ' + (res.hostPing ? 'avg ' + res.hostPing.avgMs + ' ms, worst ' + res.hostPing.worstMs + ' ms' : 'not measured') + '.');
       writeReport(res, stall, object, started);
     }, function (e) {
-      meter.stop();
+      var stall = meter.stop();
       $('step').textContent = 'Stopped: ' + e.message;
       log(e.message);
+      // A run that stops before computing still leaves a report, so the tester sees where it stopped.
+      writeReport({ ok: false, error: e.message, seconds: Math.round((new Date() - started) / 100) / 10,
+        workDir: flow.workDirFor(layerInfo), job: null, hostPing: null }, stall, object, started);
     }).then(function () { computing = false; refreshButtons(); checkServer(); });
   });
 

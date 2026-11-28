@@ -106,3 +106,37 @@ test('waitUntilUp gives up with a readable message', async () => {
 test('findPython prefers the installer\'s python folder', () => {
   assert.strictEqual(md.findPython(path.join(__dirname, 'no-such-folder')), null);
 });
+
+test('explain puts known MatteDesk messages in English and keeps the original', () => {
+  const s = flow.explain('Comfy odrzucił graf SAM 3.1: W ComfyUI brakuje węzła SAM3_Detect – Doktor → Zainstaluj');
+  assert.match(s, /^ComfyUI has no SAM3_Detect node/);
+  assert.match(s, /\(MatteDesk: Comfy odrzucił/);
+  assert.match(flow.explain('ComfyUI nie odpowiada (127.0.0.1:8000)'), /^ComfyUI is not answering/);
+  assert.strictEqual(flow.explain('Something else'), 'Something else');
+});
+
+test('runCompute waits while ComfyUI is still starting, then computes', () => withMock(
+  { frames: 3, detectErrors: ['ComfyUI nie odpowiada (127.0.0.1:8000)', 'ComfyUI nie odpowiada (127.0.0.1:8000)'] },
+  async (m, client) => {
+    const statuses = [];
+    const res = await flow.runCompute(client, INFO, { name: 'ball', prompt: 'red ball' },
+      { status: s => statuses.push(s) }, { pollMs: 20, comfyEveryMs: 10, comfyWaitMs: 5000 });
+    assert.strictEqual(res.ok, true);
+    assert.ok(statuses.includes('Waiting for ComfyUI to start…'));
+    assert.strictEqual(m.st.requests.filter(r => /\/detect$/.test(r.path)).length, 3);
+  }));
+
+test('runCompute stops with an English message when ComfyUI lacks a node', () => withMock(
+  { detectErrors: ['Comfy odrzucił graf SAM 3.1: W ComfyUI brakuje węzła SAM3_Detect – Doktor → Zainstaluj'] },
+  async (m, client) => {
+    await assert.rejects(flow.runCompute(client, INFO, { name: 'ball', prompt: 'red ball' }, {}, { pollMs: 20, comfyEveryMs: 10 }),
+      e => /^ComfyUI has no SAM3_Detect node/.test(e.message) && e.status === 409);
+    assert.strictEqual(m.st.requests.filter(r => /\/detect$/.test(r.path)).length, 1);   // not retried
+  }));
+
+test('runCompute gives up when ComfyUI never comes up', () => withMock(
+  { detectErrors: Array(50).fill('ComfyUI nie odpowiada (127.0.0.1:8000)') },
+  async (m, client) => {
+    await assert.rejects(flow.runCompute(client, INFO, { name: 'ball', prompt: 'red ball' }, {}, { pollMs: 20, comfyEveryMs: 10, comfyWaitMs: 60 }),
+      e => /^ComfyUI is not answering/.test(e.message));
+  }));

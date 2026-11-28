@@ -7,7 +7,9 @@ const http = require('http');
 const JPEG = Buffer.from('/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=', 'base64');
 
 function start(opts) {
-  const o = Object.assign({ frames: 20, frameMs: 40, busy: false, detectNone: false }, opts || {});
+  // detectErrors: details answered (409) by the first detect calls, e.g. 'ComfyUI nie odpowiada (127.0.0.1:8000)'.
+  const o = Object.assign({ frames: 20, frameMs: 40, busy: false, detectNone: false, detectErrors: [] }, opts || {});
+  const detectErrors = o.detectErrors.slice();
   const st = { jobs: [], nextId: 1, objects: [], requests: [], cancel: false, opened: null };
   if (o.busy) st.jobs.push({ id: st.nextId++, kind: 'run', label: 'Someone else', state: 'running', step: '', done: 0, total: 0, started: Date.now() / 1000 });
 
@@ -50,6 +52,7 @@ function start(opts) {
         return send(res, 200, { success: true, object: { name: body.name } });
       }
       if ((m = p.match(/^\/api\/object\/([^/]+)\/detect$/))) {
+        if (detectErrors.length) return send(res, 409, { detail: detectErrors.shift() });
         return send(res, 200, { success: true, frame: body.frame, candidates: o.detectNone ? [] : [{ bbox: [1, 2, 3, 4], score: 0.9 }] });
       }
       if ((m = p.match(/^\/api\/object\/([^/]+)\/choose$/))) return send(res, 200, { success: true });

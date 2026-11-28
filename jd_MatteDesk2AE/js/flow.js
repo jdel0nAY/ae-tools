@@ -64,11 +64,55 @@ function startStallMeter(everyMs) {
   return { stop() { clearInterval(t); return { worstLateMs: Math.max(0, worst), ticks }; } };
 }
 
+// MatteDesk answers in Polish. Known messages get an English line first; the original stays in brackets.
+const KNOWN_ERRORS = [
+  [/ComfyUI nie odpowiada/i, () => 'ComfyUI is not answering. MatteDesk starts it on demand; it may still be booting.'],
+  [/brakuje w[ęe]z[łl]a\s+([A-Za-z0-9_]+)/i, m => 'ComfyUI has no ' + m[1] + ' node. MatteDesk needs a ComfyUI with SAM 3.1 in its core ' +
+    '(MatteDesk was tested on ComfyUI 0.44.2). Update ComfyUI, then check MatteDesk\'s Doctor.'],
+  [/przerwane przez u[żz]ytkownika/i, () => 'Cancelled.'],
+  [/Obiekt istnieje/i, () => 'That object already exists in the shot.'],
+  [/zaj[ęe]ty|trwa inne zadanie/i, () => 'MatteDesk is busy with another job.']
+];
+function explain(msg) {
+  const s = String(msg || '');
+  for (const [re, say] of KNOWN_ERRORS) {
+    const m = s.match(re);
+    if (m) return say(m) + ' (MatteDesk: ' + s + ')';
+  }
+  return s;
+}
+const isComfyDown = msg => /ComfyUI nie odpowiada/i.test(String(msg || ''));
+
+// detect, retried while ComfyUI is still starting (MatteDesk launches it on the first job that needs it).
+async function detectWhenReady(client, name, frame, prompt, h, waitMs, everyMs) {
+  const until = Date.now() + waitMs;
+  let told = false;
+  while (true) {
+    try { return await client.detect(name, frame, prompt); } catch (e) {
+      if (!isComfyDown(e.message) || Date.now() + everyMs > until || h.isCancelled()) throw e;
+      if (!told) { told = true; h.log('ComfyUI is still starting; waiting up to ' + Math.round(waitMs / 1000) + ' s.'); }
+      h.status('Waiting for ComfyUI to start…');
+      await sleep(everyMs);
+    }
+  }
+}
+
 // Open or create the shot, make sure the object exists with a key, start compute_all, follow it until it ends.
 // hooks: log(text), status(text), progress(job), thumb(dataUri), pingHost() -> Promise, isCancelled() -> bool
+// Errors come back in English where MatteDesk's message is known (explain).
 async function runCompute(client, info, object, hooks, opts) {
+  try { return await computeSteps(client, info, object, hooks, opts); } catch (e) {
+    const out = new Error(explain(e.message));
+    out.status = e.status;
+    throw out;
+  }
+}
+
+async function computeSteps(client, info, object, hooks, opts) {
   const h = Object.assign({ log() {}, status() {}, progress() {}, thumb() {}, pingHost: null, isCancelled: () => false }, hooks || {});
   const pollMs = (opts && opts.pollMs) || 1000;
+  const comfyWaitMs = (opts && opts.comfyWaitMs != null) ? opts.comfyWaitMs : 180000;
+  const comfyEveryMs = (opts && opts.comfyEveryMs) || 5000;
   const name = safeName(object.name, 'object');
   const prompt = String(object.prompt || '').trim();
   if (!prompt) throw new Error('Give the object a prompt, for example "person" or "red ball".');
@@ -100,7 +144,7 @@ async function runCompute(client, info, object, hooks, opts) {
   }
 
   h.status('Finding "' + prompt + '" on frame ' + first + '…');
-  const det = await client.detect(name, first, prompt);
+  const det = await detectWhenReady(client, name, first, prompt, h, comfyWaitMs, comfyEveryMs);
   const n = (det.candidates || []).length;
   if (!n) throw new Error('MatteDesk found nothing for "' + prompt + '" on frame ' + first + '. Try another prompt.');
   await client.choose(name, first, 0);
@@ -137,7 +181,7 @@ async function runCompute(client, info, object, hooks, opts) {
   const good = pings.filter(x => x >= 0);
   return {
     ok,
-    error: settled.ok ? (job && job.error) || null : settled.e.message,
+    error: settled.ok ? (job && job.error) || null : explain(settled.e.message),
     job,
     seconds,
     workDir,
@@ -145,4 +189,4 @@ async function runCompute(client, info, object, hooks, opts) {
   };
 }
 
-module.exports = { sequencePattern, safeName, workDirFor, colorspaceFor, pickJob, runningJob, maxJobId, startStallMeter, runCompute };
+module.exports = { sequencePattern, safeName, workDirFor, colorspaceFor, pickJob, runningJob, maxJobId, startStallMeter, explain, runCompute };
