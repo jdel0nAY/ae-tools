@@ -62,6 +62,8 @@ function createClient(opts) {
 
   const enc = encodeURIComponent;
   const json = r => r.body;
+  const dataUri = r => (r.status === 204 || !r.body || !r.body.length) ? null
+    : 'data:' + (String(r.type).split(';')[0] || 'image/jpeg') + ';base64,' + Buffer.from(r.body).toString('base64');
 
   return {
     request,
@@ -78,10 +80,20 @@ function createClient(opts) {
     // Long job: the request stays open until MatteDesk finishes. No timeout; progress comes from jobs().
     computeAll: name => request('POST', '/api/object/' + enc(name) + '/compute_all', {}).then(json),
     cancel: () => request('POST', '/api/jobs/cancel', {}, 10000).then(json),
+    // [first, last] MatteDesk frames, or null for the whole shot (the work area is kept in project.json).
+    setWorkArea: range => request('PUT', '/api/project/work_area', { range: range || null }, 10000).then(json),
+    // Include / exclude clicks (plate pixels) on one frame = that frame's key. 200 with empty:true = nothing found.
+    setPoints: (name, frame, pts) =>
+      request('POST', '/api/object/' + enc(name) + '/points/' + enc(frame), pts, 600000).then(json),
+    // Long jobs, no timeout, like computeAll.
+    finalize: (name, body) => request('POST', '/api/object/' + enc(name) + '/finalize', body || {}).then(json),
+    exportMattes: body => request('POST', '/api/export', body || {}).then(json),
+    // Plate still (proxy JPEG) and an object's contour over it, as data URIs for the panel.
+    frameImage: frame => request('GET', '/api/frame/' + enc(frame), undefined, 30000).then(dataUri),
+    objectOverlay: (name, frame) =>
+      request('GET', '/api/object/' + enc(name) + '/frame/' + enc(frame) + '?view=overlay', undefined, 30000).then(dataUri),
     // JPEG of the running job's last finished frame as a data URI, or null (204 = nothing yet).
-    thumb: jobId => request('GET', '/api/jobs/thumb' + (jobId != null ? '?job=' + enc(jobId) : ''), undefined, 10000)
-      .then(r => (r.status === 204 || !r.body || !r.body.length) ? null
-        : 'data:image/jpeg;base64,' + Buffer.from(r.body).toString('base64'))
+    thumb: jobId => request('GET', '/api/jobs/thumb' + (jobId != null ? '?job=' + enc(jobId) : ''), undefined, 10000).then(dataUri)
   };
 }
 

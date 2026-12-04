@@ -24,29 +24,27 @@
 
   // Settings, kept per machine.
   var LS = 'jd.mattedesk2ae.settings';
-  var settings = { mdDir: '' };
+  var settings = { mdDir: '', commercialSafe: true };
   try { Object.assign(settings, JSON.parse(localStorage.getItem(LS) || '{}')); } catch (e) {}
+  function saveSettings() { try { localStorage.setItem(LS, JSON.stringify(settings)); } catch (e) {} }
   if (!settings.mdDir) {   // first run: look in the usual install places
     var guesses = ['C:\\MatteDesk', 'D:\\MatteDesk', pathMod.join(process.env.LOCALAPPDATA || '', 'Programs', 'MatteDesk')];
     settings.mdDir = guesses.filter(function (d) { return fs.existsSync(pathMod.join(d, 'app.py')); })[0] || '';
   }
   $('mdDir').value = settings.mdDir;
-  $('mdDir').addEventListener('change', function () {
-    settings.mdDir = $('mdDir').value.trim();
-    try { localStorage.setItem(LS, JSON.stringify(settings)); } catch (e) {}
-  });
+  $('mdDir').addEventListener('change', function () { settings.mdDir = $('mdDir').value.trim(); saveSettings(); });
 
   function host(call) {
     return new Promise(function (resolve, reject) {
       if (!window.__adobe_cep__) { reject(new Error('Not running inside After Effects.')); return; }
       window.__adobe_cep__.evalScript(call, function (r) {
-        if (r === 'EvalScript error.') reject(new Error('The host script failed: ' + call)); else resolve(r);
+        if (r === 'EvalScript error.') reject(new Error('The host script failed: ' + call.slice(0, 80))); else resolve(r);
       });
     });
   }
 
-  // Server status
-  var serverUp = false, computing = false, starting = false, layerInfo = null, mdVersion = '';
+  // ---------------------------------------------------------------- server status
+  var serverUp = false, busy = false, starting = false, layerInfo = null, shot = null, mdVersion = '';
   function setServer(state, text) {
     $('dot').className = 'dot ' + state;
     $('srv').textContent = text;
@@ -54,22 +52,25 @@
     refreshButtons();
   }
   function refreshButtons() {
-    $('computeBtn').disabled = !(serverUp && layerInfo && !computing);
-    $('cancelBtn').disabled = !computing;
-    $('loadBtn').disabled = computing;
+    $('computeBtn').disabled = !(serverUp && layerInfo && !busy && objects.length);
+    $('cancelBtn').disabled = !busy;
+    $('loadBtn').disabled = busy;
+    $('addObj').disabled = busy;
+    var checks = document.querySelectorAll('.obj .chk');
+    for (var i = 0; i < checks.length; i++) checks[i].disabled = busy || !serverUp || !shot;
   }
   function checkServer() {
-    if (computing || starting) return;
+    if (busy || starting) return;
     client.version().then(function (v) {
+      var was = serverUp;
       serverUp = true; mdVersion = v.version;
       setServer('on', 'MatteDesk ' + v.version + (v.stale ? ' (restart pending)' : '') + ' · connected');
+      if (!was && layerInfo && !shot) openShot();
     }, function () {
       serverUp = false;
       setServer('off', 'MatteDesk is not running.');
     });
   }
-  checkServer();
-  setInterval(checkServer, 3000);
 
   $('startBtn').addEventListener('click', function () {
     if (!settings.mdDir) { log('Set the MatteDesk folder under Settings first.'); return; }
@@ -85,17 +86,142 @@
       starting = false; serverUp = true; mdVersion = v.version;
       setServer('on', 'MatteDesk ' + v.version + ' · connected');
       log('MatteDesk ' + v.version + ' is up.');
+      if (layerInfo && !shot) openShot();
     }, function (e) {
       starting = false; serverUp = false; setServer('off', 'MatteDesk is not running.'); log(e.message);
     });
   });
 
-  // Layer
+  // ---------------------------------------------------------------- objects (kept per plate file)
+  var objects = [], active = 0;
+  function objKey() { return 'jd.mattedesk2ae.objects:' + (layerInfo ? layerInfo.path : ''); }
+  function saveObjects() { if (layerInfo) try { localStorage.setItem(objKey(), JSON.stringify(objects)); } catch (e) {} }
+  function loadObjects() {
+    objects = [];
+    try { objects = JSON.parse(localStorage.getItem(objKey()) || '[]'); } catch (e) {}
+    if (!objects.length) objects = [{ name: 'object1', prompt: '', positive: [], negative: [] }];
+    active = 0;
+  }
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+
+  function renderObjects() {
+    var box = $('objs');
+    box.innerHTML = '';
+    objects.forEach(function (o, i) {
+      var row = el('div', 'obj' + (i === active ? ' on' : ''));
+      row.addEventListener('click', function () { if (active !== i) { active = i; renderObjects(); drawDots(); } });
+      var name = el('input'); name.type = 'text'; name.value = o.name; name.placeholder = 'name'; name.spellcheck = false;
+      name.setAttribute('aria-label', 'Object name');
+      name.addEventListener('input', function () { o.name = name.value; saveObjects(); });
+      var prompt = el('input'); prompt.type = 'text'; prompt.value = o.prompt; prompt.placeholder = 'prompt, e.g. person';
+      prompt.spellcheck = false; prompt.setAttribute('aria-label', 'Prompt for ' + (o.name || 'object'));
+      prompt.addEventListener('input', function () { o.prompt = prompt.value; saveObjects(); });
+      var pts = el('span', 'pts mono', (o.positive.length ? o.positive.length + '+' : '') + (o.negative.length ? ' ' + o.negative.length + '−' : ''));
+      var chk = el('button', 'small chk', 'Check'); chk.type = 'button';
+      chk.title = 'Ask MatteDesk for this object on the first frame and show its outline';
+      chk.addEventListener('click', function (ev) { ev.stopPropagation(); checkObject(o); });
+      var del = el('button', 'small', '×'); del.type = 'button'; del.title = 'Remove from the list (MatteDesk keeps it)';
+      del.setAttribute('aria-label', 'Remove ' + (o.name || 'object'));
+      del.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        objects.splice(i, 1);
+        active = Math.max(0, Math.min(active, objects.length - 1));
+        saveObjects(); renderObjects(); drawDots(); refreshButtons();
+      });
+      row.appendChild(name); row.appendChild(prompt); row.appendChild(pts); row.appendChild(chk); row.appendChild(del);
+      box.appendChild(row);
+    });
+    refreshButtons();
+  }
+
+  $('addObj').addEventListener('click', function () {
+    var n = 1;
+    while (objects.some(function (o) { return o.name === 'object' + n; })) n++;
+    objects.push({ name: 'object' + n, prompt: '', positive: [], negative: [] });
+    active = objects.length - 1;
+    saveObjects(); renderObjects(); drawDots();
+  });
+
+  // ---------------------------------------------------------------- plate still and clicks
+  var plateUri = null;
+  function showPlate(uri) {
+    $('plate').src = uri;
+    $('plateBox').hidden = false;
+  }
+  function drawDots() {
+    var svg = $('dots');
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    var o = objects[active];
+    if (!o || !layerInfo) return;
+    svg.setAttribute('viewBox', '0 0 ' + layerInfo.width + ' ' + layerInfo.height);
+    var r = Math.max(6, layerInfo.width / 120);
+    [['positive', 'inc'], ['negative', 'exc']].forEach(function (kind) {
+      o[kind[0]].forEach(function (p, j) {
+        var c = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+        c.setAttribute('cx', p[0]); c.setAttribute('cy', p[1]); c.setAttribute('r', r);
+        c.setAttribute('class', kind[1]);
+        c.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          o[kind[0]].splice(j, 1);
+          saveObjects(); renderObjects(); drawDots();
+        });
+        svg.appendChild(c);
+      });
+    });
+  }
+  $('dots').addEventListener('click', function (ev) {
+    var o = objects[active];
+    if (!o || !layerInfo || busy) return;
+    var box = $('dots').getBoundingClientRect();
+    var x = (ev.clientX - box.left) / box.width * layerInfo.width;
+    var y = (ev.clientY - box.top) / box.height * layerInfo.height;
+    (ev.altKey ? o.negative : o.positive).push([Math.round(x), Math.round(y)]);
+    if (plateUri && $('plate').src !== plateUri) showPlate(plateUri);   // leave the outline view on a new click
+    saveObjects(); renderObjects(); drawDots();
+  });
+
+  // Open the shot in MatteDesk (proxies are made the first time, which can take a while) and show the key frame.
+  function openShot() {
+    if (!layerInfo || !serverUp || busy) return;
+    busy = true; refreshButtons();
+    $('step').textContent = 'Opening the shot in MatteDesk…';
+    flow.prepareShot(client, layerInfo, { log: log, status: function (s) { $('step').textContent = s; } }).then(function (s) {
+      shot = s;
+      return client.frameImage(s.range.first).then(function (uri) {
+        plateUri = uri;
+        if (uri) showPlate(uri);
+        $('step').textContent = 'Frame ' + s.range.first + ' of ' + s.range.first + '-' + s.range.last + '. Add objects, then Compute.';
+        drawDots();
+      });
+    }).catch(function (e) {
+      $('step').textContent = 'Could not open the shot: ' + flow.explain(e.message);
+      log(flow.explain(e.message));
+    }).then(function () { busy = false; refreshButtons(); });
+  }
+
+  // Key one object on the first frame (clicks or prompt) and show MatteDesk's outline of it.
+  function checkObject(o) {
+    if (!shot || busy) return;
+    busy = true; refreshButtons();
+    var h = { log: log, status: function (s) { $('step').textContent = s; } };
+    flow.keyObject(client, o, shot.range.first, { width: layerInfo.width, height: layerInfo.height }, h).then(function (name) {
+      return client.objectOverlay(name, shot.range.first).then(function (uri) {
+        if (uri) showPlate(uri);
+        $('step').textContent = 'Outline of "' + name + '" on frame ' + shot.range.first + '. Click the plate to go on adding points.';
+      });
+    }).catch(function (e) {
+      $('step').textContent = flow.explain(e.message);
+      log(flow.explain(e.message));
+    }).then(function () { busy = false; refreshButtons(); });
+  }
+
+  // ---------------------------------------------------------------- layer
   $('loadBtn').addEventListener('click', function () {
     host('md2ae_layerInfo()').then(function (r) {
       var info = JSON.parse(r);
       var iss = $('issues');
       iss.innerHTML = '';
+      shot = null; plateUri = null; $('plateBox').hidden = true;
       if (!info.ok) {
         layerInfo = null;
         $('layer').textContent = info.error;
@@ -104,18 +230,29 @@
         return;
       }
       layerInfo = info;
+      var a = Math.round((info.inPoint - info.layerStart) * info.fps), b = Math.round((info.outPoint - info.layerStart) * info.fps);
       $('layer').textContent = info.layerName + ' · ' + info.width + '×' + info.height + ' · ' +
-        (Math.round(info.fps * 1000) / 1000) + ' fps · ' + info.frames + ' frames\n' + info.path;
-      (info.issues || []).forEach(function (s) {
-        var li = document.createElement('li'); li.textContent = s; iss.appendChild(li);
-      });
+        (Math.round(info.fps * 1000) / 1000) + ' fps · ' + info.frames + ' frames' +
+        (a > 0 || b < info.frames ? ' (uses ' + Math.max(0, Math.min(b, info.frames) - Math.max(0, a)) + ', from the in and out points)' : '') + '\n' + info.path;
+      (info.issues || []).forEach(function (s) { iss.appendChild(el('li', null, s)); });
       iss.hidden = !(info.issues || []).length;
-      if (iss.hidden === false) log('Not the original plate? ' + info.issues.length + ' warning(s). Step 4 adds Precompose + prerender.');
-      refreshButtons();
+      if (!iss.hidden) log('Not the original plate? ' + info.issues.length + ' warning(s). Step 4 adds Precompose + prerender.');
+      loadObjects(); renderObjects();
+      openShot();
     }, function (e) { log(e.message); });
   });
 
-  // Compute
+  // ---------------------------------------------------------------- Commercial-safe
+  function showSafe() {
+    $('safe').checked = settings.commercialSafe;
+    $('safeNote').textContent = settings.commercialSafe
+      ? 'SAM 3.1 only (hard edges). Fine for paid work; check the licences before a paid job.'
+      : 'Adds MatAnyone2 soft edges: non-commercial licence, not for paid work. Falls back to SAM 3.1 if it is not installed.';
+  }
+  $('safe').addEventListener('change', function () { settings.commercialSafe = $('safe').checked; saveSettings(); showSafe(); });
+  showSafe();
+
+  // ---------------------------------------------------------------- Compute
   var cancelled = false;
   function showProgress(job) {
     var pct = job.total ? Math.round(100 * job.done / job.total) : 0;
@@ -130,48 +267,66 @@
 
   $('computeBtn').addEventListener('click', function () {
     if (!layerInfo) return;
-    computing = true; cancelled = false; refreshButtons();
+    busy = true; cancelled = false; refreshButtons();
     $('fill').style.width = '0%'; $('thumb').hidden = true; $('counts').textContent = '';
     var meter = flow.startStallMeter(250);
-    var object = { name: $('objName').value, prompt: $('prompt').value };
     var started = new Date();
-    flow.runCompute(client, layerInfo, object, {
+    var list = objects.map(function (o) { return { name: o.name, prompt: o.prompt, positive: o.positive.slice(), negative: o.negative.slice() }; });
+    var hooks = {
       log: log,
       status: function (s) { $('step').textContent = s; },
       progress: showProgress,
       thumb: function (uri) { $('thumb').src = uri; $('thumb').hidden = false; },
       pingHost: function () { return host('md2ae_ping()'); },
       isCancelled: function () { return cancelled; }
-    }).then(function (res) {
-      var stall = meter.stop();
-      $('step').textContent = res.ok ? 'Done in ' + res.seconds + ' s.' : 'Stopped: ' + (res.error || (res.job && res.job.state) || 'unknown');
-      if (res.ok) $('fill').style.width = '100%';
-      log((res.ok ? 'Done' : 'Stopped') + ' after ' + res.seconds + ' s. Panel worst delay ' + stall.worstLateMs +
-        ' ms; AE round trip ' + (res.hostPing ? 'avg ' + res.hostPing.avgMs + ' ms, worst ' + res.hostPing.worstMs + ' ms' : 'not measured') + '.');
-      writeReport(res, stall, object, started);
-    }, function (e) {
-      var stall = meter.stop();
+    };
+    var result = null, built = null;
+    flow.runShot(client, layerInfo, list, { commercialSafe: settings.commercialSafe }, hooks).then(function (res) {
+      result = res;
+      if (!res.ok) throw new Error(res.error || 'stopped');
+      $('step').textContent = 'Bringing the mattes into After Effects…';
+      return host('md2ae_buildMattes(' + JSON.stringify(flow.mattesArgs(layerInfo, res)) + ')').then(function (r) {
+        built = JSON.parse(r);
+        if (!built.ok) throw new Error(built.error);
+        $('fill').style.width = '100%';
+        $('step').textContent = 'Done in ' + res.seconds + ' s: ' + built.comp + ' with ' + built.objects.join(', ') + ' (layer switched off above the plate).';
+        log('Mattes in ' + built.comp + ' (' + res.label + ').');
+      });
+    }).catch(function (e) {
       $('step').textContent = 'Stopped: ' + e.message;
       log(e.message);
-      // A run that stops before computing still leaves a report, so the tester sees where it stopped.
-      writeReport({ ok: false, error: e.message, seconds: Math.round((new Date() - started) / 100) / 10,
-        workDir: flow.workDirFor(layerInfo), job: null, hostPing: null }, stall, object, started);
-    }).then(function () { computing = false; refreshButtons(); checkServer(); });
+      result = result || { ok: false, error: e.message, workDir: flow.workDirFor(layerInfo), hostPing: null, steps: [] };
+      result.ok = false; result.error = e.message;
+    }).then(function () {
+      var stall = meter.stop();
+      if (result) {
+        log('Panel worst delay ' + stall.worstLateMs + ' ms; AE round trip ' +
+          (result.hostPing ? 'avg ' + result.hostPing.avgMs + ' ms, worst ' + result.hostPing.worstMs + ' ms' : 'not measured') + '.');
+        writeReport(result, built, stall, list, started);
+      }
+      busy = false; refreshButtons(); checkServer();
+    });
   });
 
-  // Step 0 report for MASTER TESTER: what ran and how responsive things stayed.
-  function writeReport(res, stall, object, started) {
+  // Run report for MASTER TESTER: what ran, which models, how responsive AE stayed.
+  function writeReport(res, built, stall, list, started) {
     var report = {
-      tool: 'jd_MatteDesk2AE', step: 0, started: started.toISOString(), finished: new Date().toISOString(),
+      tool: 'jd_MatteDesk2AE', step: 1, started: started.toISOString(), finished: new Date().toISOString(),
       mattedesk: mdVersion, ok: res.ok, error: res.error, seconds: res.seconds,
-      object: object, layer: { name: layerInfo.layerName, path: layerInfo.path, fps: layerInfo.fps, frames: layerInfo.frames, issues: layerInfo.issues },
-      job: res.job ? { id: res.job.id, kind: res.job.kind, label: res.job.label, state: res.job.state, done: res.job.done, total: res.job.total } : null,
+      commercialSafe: res.commercialSafe, source: res.source, models: res.models, label: res.label,
+      range: res.range, objects: list, steps: res.steps, mattes: res.mattes, ae: built,
+      layer: { name: layerInfo.layerName, path: layerInfo.path, fps: layerInfo.fps, frames: layerInfo.frames,
+        inPoint: layerInfo.inPoint, outPoint: layerInfo.outPoint, issues: layerInfo.issues },
       panelWorstDelayMs: stall.worstLateMs, aeRoundTrip: res.hostPing
     };
     try {
-      var p = pathMod.join(res.workDir, 'md2ae_step0_report.json');
+      var p = pathMod.join(res.workDir, 'md2ae_step1_report.json');
+      fs.mkdirSync(res.workDir, { recursive: true });
       fs.writeFileSync(p, JSON.stringify(report, null, 2));
       log('Report saved: ' + p);
     } catch (e) { log('Could not save the report: ' + e.message); }
   }
+
+  checkServer();
+  setInterval(checkServer, 3000);
 })();

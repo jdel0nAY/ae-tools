@@ -26,15 +26,37 @@ function safeName(s, fallback) {
   return out || fallback || 'shot';
 }
 
+function shotName(info) { return safeName(info.sourceName || info.layerName, 'shot'); }
+
 // One MatteDesk project per shot, in a _md2ae folder next to the footage.
 function workDirFor(info) {
-  return path.join(path.dirname(info.path), '_md2ae', safeName(info.sourceName || info.layerName, 'shot'));
+  return path.join(path.dirname(info.path), '_md2ae', shotName(info));
 }
 
 // 8-bit image sequences are display-referred; MatteDesk's default for sequences is ACES2065-1, so say so.
 // EXR keeps MatteDesk's default; movies are read from their own header.
 function colorspaceFor(p) {
   return EIGHT_BIT_EXT.indexOf(path.extname(p).toLowerCase()) >= 0 ? 'sRGB' : null;
+}
+
+// The layer's in and out points as MatteDesk frame numbers. Source frame 0 is MatteDesk's first_frame; the out
+// point is exclusive (AE's outPoint is the end of the last visible frame). Times are in seconds at the source fps.
+// whole = the layer shows the whole source, so MatteDesk gets no work area (range null).
+function workRange(info, firstFrame) {
+  const fps = info.fps, n = info.frames;
+  const start = info.layerStart || 0;
+  let a = info.inPoint != null ? Math.round((info.inPoint - start) * fps) : 0;
+  let b = info.outPoint != null ? Math.round((info.outPoint - start) * fps) : n;
+  a = Math.max(0, Math.min(a, n));
+  b = Math.max(0, Math.min(b, n));
+  if (b - a < 1) throw new Error('The layer shows no frame of its source (check its in and out points).');
+  const whole = a === 0 && b === n;
+  return { first: firstFrame + a, last: firstFrame + b - 1, count: b - a, whole, range: whole ? null : [firstFrame + a, firstFrame + b - 1] };
+}
+
+// Panel clicks are in plate pixels already; keep them inside the frame (MatteDesk answers 400 for a point outside).
+function clampPoints(points, w, h) {
+  return (points || []).map(p => [Math.min(Math.max(0, Math.round(p[0])), w - 1), Math.min(Math.max(0, Math.round(p[1])), h - 1)]);
 }
 
 function maxJobId(resp) {
@@ -68,9 +90,13 @@ function startStallMeter(everyMs) {
 const KNOWN_ERRORS = [
   [/ComfyUI nie odpowiada/i, () => 'ComfyUI is not answering. MatteDesk starts it on demand; it may still be booting.'],
   [/brakuje w[ęe]z[łl]a\s+([A-Za-z0-9_]+)/i, m => 'ComfyUI has no ' + m[1] + ' node. MatteDesk needs a ComfyUI with SAM 3.1 in its core ' +
-    '(MatteDesk was tested on ComfyUI 0.44.2). Update ComfyUI, then check MatteDesk\'s Doctor.'],
+    '(MatteDesk was tested on ComfyUI 0.44.2), and MatteDesk\'s own node packs for MatAnyone2. Update ComfyUI, then check MatteDesk\'s Doctor.'],
   [/Brak modelu ([^:]+):\s*(\S+)/i, m => 'MatteDesk cannot find the ' + m[1].trim() + ' model file (' + m[2] + ') in the models folder it ' +
     'is set to. If ComfyUI has the file, point MatteDesk\'s models folder at ComfyUI\'s.'],
+  [/Punkt poza kadrem/i, () => 'A click is outside the frame. Click on the picture.'],
+  [/nie znalaz[łl] obiektu przy tych punktach/i, () => 'SAM 3.1 found nothing at these clicks. Add an include click clearly on the object.'],
+  [/nie znalaz[łl] obiektu z promptu/i, () => 'SAM 3.1 found nothing for this prompt. Change the prompt or add an include click.'],
+  [/Brak wyniku ze [źz]r[óo]d[łl]a/i, () => 'MatteDesk has no finished matte to export for an object.'],
   [/przerwane przez u[żz]ytkownika/i, () => 'Cancelled.'],
   [/Obiekt istnieje/i, () => 'That object already exists in the shot.'],
   [/zaj[ęe]ty|trwa inne zadanie/i, () => 'MatteDesk is busy with another job.']
@@ -85,12 +111,12 @@ function explain(msg) {
 }
 const isComfyDown = msg => /ComfyUI nie odpowiada/i.test(String(msg || ''));
 
-// detect, retried while ComfyUI is still starting (MatteDesk launches it on the first job that needs it).
-async function detectWhenReady(client, name, frame, prompt, h, waitMs, everyMs) {
+// A call that needs ComfyUI, retried while ComfyUI is still starting (MatteDesk launches it on the first job that needs it).
+async function whenComfyReady(call, h, waitMs, everyMs) {
   const until = Date.now() + waitMs;
   let told = false;
   while (true) {
-    try { return await client.detect(name, frame, prompt); } catch (e) {
+    try { return await call(); } catch (e) {
       if (!isComfyDown(e.message) || Date.now() + everyMs > until || h.isCancelled()) throw e;
       if (!told) { told = true; h.log('ComfyUI is still starting; waiting up to ' + Math.round(waitMs / 1000) + ' s.'); }
       h.status('Waiting for ComfyUI to start…');
@@ -99,35 +125,30 @@ async function detectWhenReady(client, name, frame, prompt, h, waitMs, everyMs) 
   }
 }
 
-// Open or create the shot, make sure the object exists with a key, start compute_all, follow it until it ends.
-// hooks: log(text), status(text), progress(job), thumb(dataUri), pingHost() -> Promise, isCancelled() -> bool
-// Errors come back in English where MatteDesk's message is known (explain).
-async function runCompute(client, info, object, hooks, opts) {
-  try { return await computeSteps(client, info, object, hooks, opts); } catch (e) {
-    const out = new Error(explain(e.message));
-    out.status = e.status;
-    throw out;
-  }
+function hooksOf(hooks) {
+  return Object.assign({ log() {}, status() {}, progress() {}, thumb() {}, pingHost: null, isCancelled: () => false }, hooks || {});
 }
 
-async function computeSteps(client, info, object, hooks, opts) {
-  const h = Object.assign({ log() {}, status() {}, progress() {}, thumb() {}, pingHost: null, isCancelled: () => false }, hooks || {});
-  const pollMs = (opts && opts.pollMs) || 1000;
-  const comfyWaitMs = (opts && opts.comfyWaitMs != null) ? opts.comfyWaitMs : 180000;
-  const comfyEveryMs = (opts && opts.comfyEveryMs) || 5000;
-  const name = safeName(object.name, 'object');
-  const prompt = String(object.prompt || '').trim();
-  if (!prompt) throw new Error('Give the object a prompt, for example "person" or "red ball".');
+function optsOf(opts) {
+  const o = opts || {};
+  return {
+    pollMs: o.pollMs || 1000,
+    comfyWaitMs: o.comfyWaitMs != null ? o.comfyWaitMs : 180000,
+    comfyEveryMs: o.comfyEveryMs || 5000
+  };
+}
 
+// Open (or create) the shot in MatteDesk and set its work area from the layer's in and out points.
+async function prepareShot(client, info, hooks) {
+  const h = hooksOf(hooks);
   const v = await client.version();
   h.log('MatteDesk ' + v.version + ' answers.');
-
   const busy = runningJob(await client.jobs());
   if (busy) throw new Error('MatteDesk is busy: "' + busy.label + '". Wait for it, or cancel it in MatteDesk.');
 
   const seq = sequencePattern(info.path);
   const workDir = workDirFor(info);
-  const req = { work_dir: workDir, shot_name: safeName(info.sourceName || info.layerName, 'shot'), plates: { beauty: seq.pattern } };
+  const req = { work_dir: workDir, shot_name: shotName(info), plates: { beauty: seq.pattern } };
   if (info.fps) req.fps = info.fps;
   const cs = colorspaceFor(info.path);
   if (cs) req.colorspace = cs;
@@ -135,36 +156,58 @@ async function computeSteps(client, info, object, hooks, opts) {
   const opened = await client.openOrCreate(req);
   const project = opened.project || {};
   const first = project.first_frame != null ? project.first_frame : (seq.firstFrame != null ? seq.firstFrame : 1);
-  h.log('Shot ' + (project.shot || req.shot_name) + ', frames ' + first + '-' + project.last_frame + ', work folder ' + workDir);
+  const range = workRange(info, first);
+  if (client.setWorkArea) await client.setWorkArea(range.range);
+  h.log('Shot ' + (project.shot || req.shot_name) + ', frames ' + range.first + '-' + range.last +
+    (range.whole ? '' : ' (from the layer\'s in and out points)') + ', work folder ' + workDir);
+  return { workDir, first, range, shot: project.shot || req.shot_name, version: v.version };
+}
+
+// Make sure the object exists and has a key on `frame`: from the clicks when there are some, else from the prompt
+// (detect, first candidate), the path step 0 proved on the GPU.
+async function keyObject(client, object, frame, size, hooks, opts) {
+  const h = hooksOf(hooks), o = optsOf(opts);
+  const name = safeName(object.name, 'object');
+  const prompt = String(object.prompt || '').trim();
+  const pos = clampPoints(object.positive, size.width, size.height);
+  const neg = clampPoints(object.negative, size.width, size.height);
+  if (!prompt && !pos.length) throw new Error('"' + name + '" needs a prompt or an include click.');
 
   const objs = (await client.objects()).objects || [];
-  if (!objs.some(o => o.name === name)) {
-    await client.createObject(name, [prompt]);
+  if (!objs.some(x => x.name === name)) {
+    await client.createObject(name, prompt ? [prompt] : []);
     h.log('Object "' + name + '" created.');
-  } else {
-    h.log('Object "' + name + '" already in the project.');
   }
+  if (pos.length || neg.length) {
+    h.status('Keying "' + name + '" from ' + pos.length + ' include / ' + neg.length + ' exclude click(s) on frame ' + frame + '…');
+    const r = await whenComfyReady(() => client.setPoints(name, frame, { positive: pos, negative: neg, prompt: prompt || null }), h, o.comfyWaitMs, o.comfyEveryMs);
+    if (r.empty) throw new Error(explain(r.detail || ('SAM 3.1 found nothing for "' + name + '".')));
+    if (r.kept) h.log('Frame ' + frame + ' of "' + name + '" keeps its ' + r.kept + ' key from MatteDesk; the clicks were stored next to it.');
+    else h.log('"' + name + '" keyed from the clicks on frame ' + frame + '.');
+  } else {
+    h.status('Finding "' + prompt + '" on frame ' + frame + '…');
+    const det = await whenComfyReady(() => client.detect(name, frame, prompt), h, o.comfyWaitMs, o.comfyEveryMs);
+    const n = (det.candidates || []).length;
+    if (!n) throw new Error('MatteDesk found nothing for "' + prompt + '" on frame ' + frame + '. Try another prompt, or click on the object.');
+    await client.choose(name, frame, 0);
+    h.log(n + ' candidate(s) for "' + prompt + '"; the first one is the key on frame ' + frame + '.');
+  }
+  return name;
+}
 
-  h.status('Finding "' + prompt + '" on frame ' + first + '…');
-  const det = await detectWhenReady(client, name, first, prompt, h, comfyWaitMs, comfyEveryMs);
-  const n = (det.candidates || []).length;
-  if (!n) throw new Error('MatteDesk found nothing for "' + prompt + '" on frame ' + first + '. Try another prompt.');
-  await client.choose(name, first, 0);
-  h.log(n + ' candidate(s) for "' + prompt + '"; the first one is the key on frame ' + first + '.');
-
+// Fire a long job (the request stays open until it ends), follow it through /api/jobs, ping AE meanwhile.
+async function followJob(client, start, kind, hooks, opts, pings) {
+  const h = hooksOf(hooks), o = optsOf(opts);
   const before = maxJobId(await client.jobs());
   let settled = null;
   const t0 = Date.now();
-  client.computeAll(name).then(r => { settled = { ok: true, r }; }, e => { settled = { ok: false, e }; });
-  h.status('Computing…');
-
-  const pings = [];
+  start().then(r => { settled = { ok: true, r }; }, e => { settled = { ok: false, e }; });
   let job = null, lastSeq = null, cancelSent = false;
   while (true) {
-    await sleep(pollMs);
+    await sleep(o.pollMs);
     if (h.isCancelled() && !cancelSent) { cancelSent = true; await client.cancel().catch(() => {}); h.log('Cancel sent.'); }
     try {
-      const j = pickJob(await client.jobs(), before, 'compute_all');
+      const j = pickJob(await client.jobs(), before, kind);
       if (j) { job = j; h.progress(j); }
       if (j && j.thumb && j.thumb.seq !== lastSeq) {
         lastSeq = j.thumb.seq;
@@ -178,17 +221,149 @@ async function computeSteps(client, info, object, hooks, opts) {
     }
     if (settled && (!job || job.state !== 'running')) break;
   }
-  const seconds = Math.round((Date.now() - t0) / 100) / 10;
   const ok = settled.ok && (!job || job.state === 'done');
-  const good = pings.filter(x => x >= 0);
   return {
     ok,
+    result: settled.ok ? settled.r : null,
     error: settled.ok ? (job && job.error ? explain(job.error) : null) : explain(settled.e.message),
     job,
-    seconds,
-    workDir,
-    hostPing: good.length ? { count: good.length, worstMs: Math.max.apply(null, good), avgMs: Math.round(good.reduce((a, b) => a + b, 0) / good.length) } : null
+    seconds: Math.round((Date.now() - t0) / 100) / 10
   };
 }
 
-module.exports = { sequencePattern, safeName, workDirFor, colorspaceFor, pickJob, runningJob, maxJobId, startStallMeter, explain, runCompute };
+function pingSummary(pings) {
+  const good = pings.filter(x => x >= 0);
+  return good.length ? { count: good.length, worstMs: Math.max.apply(null, good), avgMs: Math.round(good.reduce((a, b) => a + b, 0) / good.length) } : null;
+}
+
+// Which models made a matte, for the label on the layers and the report.
+const MODELS = {
+  core: { label: 'SAM 3.1 core (hard edge)', models: ['SAM 3.1'], commercialOk: true },
+  matanyone: { label: 'SAM 3.1 + MatAnyone2 (soft edge)', models: ['SAM 3.1', 'MatAnyone2'], commercialOk: false }
+};
+
+// "…/ball_####.png" + 1012 -> "…/ball_1012.png"
+function frameFile(pattern, frame) {
+  return String(pattern).replace(/#+/, m => String(frame).padStart(m.length, '0'));
+}
+
+// The whole step 1 run: key every object, compute them one by one, then ONE export for all of them, so the
+// front-to-back subtraction is the same as in MatteDesk. Commercial-safe keeps the SAM 3.1 core (never MatAnyone2).
+// Returns what the host script needs to build the <shot>_MATTES precomp.
+async function runShot(client, info, objects, settings, hooks, opts) {
+  try { return await shotSteps(client, info, objects, settings || {}, hooks, opts); } catch (e) {
+    const out = new Error(explain(e.message));
+    out.status = e.status;
+    throw out;
+  }
+}
+
+async function shotSteps(client, info, objects, settings, hooks, opts) {
+  const h = hooksOf(hooks);
+  const list = (objects || []).filter(o => o && (String(o.name || '').trim()));
+  if (!list.length) throw new Error('Add an object first: a name and a prompt, or clicks on the plate.');
+  const names = list.map(o => safeName(o.name, 'object'));
+  const dup = names.find((n, i) => names.indexOf(n) !== i);
+  if (dup) throw new Error('Two objects are called "' + dup + '". Give each one its own name.');
+  for (const o of list) {
+    if (!String(o.prompt || '').trim() && !(o.positive || []).length) throw new Error('"' + o.name + '" needs a prompt or an include click.');
+  }
+  const safe = settings.commercialSafe !== false;
+
+  const shot = await prepareShot(client, info, h);
+  const keyFrame = shot.range.first;   // the clicks are made on the first frame of the range
+  for (const o of list) {
+    if (h.isCancelled()) throw new Error('Cancelled.');
+    await keyObject(client, o, keyFrame, { width: info.width, height: info.height }, h, opts);
+  }
+
+  const pings = [], steps = [];
+  let source = safe ? 'core' : 'matanyone';
+  for (const name of names) {
+    if (h.isCancelled()) throw new Error('Cancelled.');
+    h.status('Computing "' + name + '"…');
+    const r = await followJob(client, () => client.computeAll(name), 'compute_all', h, opts, pings);
+    steps.push({ object: name, stage: 'core', ok: r.ok, error: r.error, seconds: r.seconds, job: r.job && { id: r.job.id, done: r.job.done, total: r.job.total, state: r.job.state } });
+    if (!r.ok) return finish(false, r.error);
+    if (r.result && r.result.mask12_error) h.log('"' + name + '": ' + explain(r.result.mask12_error));
+  }
+  if (!safe) {
+    for (const name of names) {
+      if (h.isCancelled()) throw new Error('Cancelled.');
+      h.status('Soft edges for "' + name + '" (MatAnyone2)…');
+      const r = await followJob(client, () => client.finalize(name, { stage: 'matanyone' }), null, h, opts, pings);
+      steps.push({ object: name, stage: 'matanyone', ok: r.ok, error: r.error, seconds: r.seconds });
+      if (!r.ok) {
+        if (h.isCancelled()) return finish(false, r.error);
+        h.log('MatAnyone2 did not run (' + r.error + '). Keeping the SAM 3.1 core mattes.');
+        source = 'core';
+        break;
+      }
+    }
+  }
+
+  h.status('Exporting the mattes…');
+  const exp = await followJob(client, () => client.exportMattes({ objects: names, source, scope: shot.range.whole ? 'all' : 'work_area', format: 'png', multichannel: false }), null, h, opts, pings);
+  steps.push({ stage: 'export', ok: exp.ok, error: exp.error, seconds: exp.seconds });
+  if (!exp.ok) return finish(false, exp.error);
+  const entries = (((exp.result || {}).outputs || {}).objects) || [];
+  const mattes = [];
+  for (const name of names) {
+    const e = entries.find(x => x.name === name);
+    if (!e || !e.matte) return finish(false, 'MatteDesk wrote no matte for "' + name + '".');
+    mattes.push({ name, pattern: e.matte, firstFile: frameFile(e.matte, shot.range.first), version: e.version || null, edgeMode: e.edge_mode || null });
+  }
+  return finish(true, null);
+
+  function finish(ok, error) {
+    const m = MODELS[source];
+    return {
+      ok, error, steps,
+      seconds: Math.round(steps.reduce((a, s) => a + (s.seconds || 0), 0) * 10) / 10,
+      workDir: shot.workDir, shot: shot.shot, mattedesk: shot.version,
+      range: shot.range, firstFrame: shot.first, keyFrame,
+      commercialSafe: safe, source, label: m.label, models: m.models, commercialOk: m.commercialOk,
+      mattes: ok ? mattes : [],
+      hostPing: pingSummary(pings)
+    };
+  }
+}
+
+// Step 0's single-object Compute (no export), kept for its tests and as the smallest end-to-end check.
+async function runCompute(client, info, object, hooks, opts) {
+  try {
+    const h = hooksOf(hooks);
+    const name = safeName(object.name, 'object');
+    if (!String(object.prompt || '').trim()) throw new Error('Give the object a prompt, for example "person" or "red ball".');
+    const shot = await prepareShot(client, info, h);
+    await keyObject(client, { name: object.name, prompt: object.prompt }, shot.range.first, { width: info.width, height: info.height }, h, opts);
+    const pings = [];
+    h.status('Computing…');
+    const r = await followJob(client, () => client.computeAll(name), 'compute_all', h, opts, pings);
+    return { ok: r.ok, error: r.error, job: r.job, seconds: r.seconds, workDir: shot.workDir, hostPing: pingSummary(pings) };
+  } catch (e) {
+    const out = new Error(explain(e.message));
+    out.status = e.status;
+    throw out;
+  }
+}
+
+// What md2ae_buildMattes (host.jsx) gets, as an object literal: ExtendScript has no JSON.parse, so the panel calls
+// 'md2ae_buildMattes(' + JSON.stringify(args) + ')' and JSON is valid ExtendScript.
+function mattesArgs(info, res) {
+  return {
+    compId: info.compId, layerIndex: info.layerIndex, layerName: info.layerName,
+    shot: res.shot, fps: info.fps, width: info.width, height: info.height, pixelAspect: info.pixelAspect || 1,
+    duration: info.duration || info.frames / info.fps, firstFrame: res.firstFrame,
+    label: 'jd_MatteDesk2AE · ' + res.label + (res.commercialOk ? ' · commercial use OK' : ' · NON-COMMERCIAL models') +
+      ' · MatteDesk ' + res.mattedesk + ' · frames ' + res.range.first + '-' + res.range.last,
+    mattes: res.mattes.map(m => ({ name: m.name, firstFile: m.firstFile, startFrame: res.range.first }))
+  };
+}
+
+module.exports = {
+  prepareShot, keyObject,
+  mattesArgs,
+  sequencePattern, safeName, shotName, workDirFor, colorspaceFor, workRange, clampPoints, frameFile,
+  pickJob, runningJob, maxJobId, startStallMeter, explain, runCompute, runShot, MODELS
+};

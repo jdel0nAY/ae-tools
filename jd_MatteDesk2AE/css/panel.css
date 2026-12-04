@@ -19,7 +19,7 @@ button.wide{width:100%}
 button:focus-visible,input:focus-visible{outline:1px solid var(--accent);outline-offset:1px}
 .muted{color:var(--muted)}
 .mono{font-family:var(--mono);font-size:11px}
-#layer{overflow-wrap:anywhere}
+#layer{overflow-wrap:anywhere;white-space:pre-line}
 #issues{margin:2px 0 0;padding-left:16px;color:var(--accent)}
 .bar{height:6px;background:var(--panel);border:1px solid var(--line);border-radius:2px;overflow:hidden}
 #fill{height:100%;width:0;background:var(--accent);transition:width .3s}
@@ -28,3 +28,15 @@ details summary{cursor:pointer;color:var(--muted)}
 details[open]{display:flex;flex-direction:column;gap:4px}
 #log{margin:0;max-height:160px;overflow:auto;white-space:pre-wrap;color:var(--muted);border-top:1px solid var(--line);padding-top:6px}
 @media (prefers-reduced-motion: reduce){#fill{transition:none}}
+.head{display:flex;align-items:center;justify-content:space-between}
+button.small{padding:2px 7px;font-size:11px}
+.plate{position:relative;line-height:0;border:1px solid var(--line);border-radius:2px;overflow:hidden}
+#plate{width:100%;display:block}
+#dots{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair}
+#dots circle{stroke:#141615;stroke-width:2;vector-effect:non-scaling-stroke;cursor:pointer}
+#dots circle.inc{fill:var(--ok)} #dots circle.exc{fill:var(--bad)}
+.obj{display:grid;grid-template-columns:minmax(60px,1fr) minmax(80px,1.6fr) auto auto auto;gap:4px;align-items:center;
+  padding:3px;border:1px solid transparent;border-radius:2px}
+.obj.on{border-color:var(--accent);background:#2a2520}
+.obj .pts{color:var(--muted);min-width:2.5em;text-align:right}
+label.check{display:flex;align-items:center;gap:6px;color:var(--fg);font-size:12px}

@@ -8,9 +8,12 @@ const JPEG = Buffer.from('/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP////////////////////
 
 function start(opts) {
   // detectErrors: details answered (409) by the first detect calls, e.g. 'ComfyUI nie odpowiada (127.0.0.1:8000)'.
-  const o = Object.assign({ frames: 20, frameMs: 40, busy: false, detectNone: false, detectErrors: [] }, opts || {});
+  // pointsEmpty: the points route answers 200 + empty:true (MatteDesk's "nothing found at these clicks").
+  // finalizeError: detail of a 409 from finalize (e.g. a missing MatAnyone2 node). firstFrame: MatteDesk's first frame.
+  const o = Object.assign({ frames: 20, frameMs: 40, busy: false, detectNone: false, detectErrors: [], pointsEmpty: false,
+    finalizeError: null, firstFrame: 1001, width: 1280, height: 720 }, opts || {});
   const detectErrors = o.detectErrors.slice();
-  const st = { jobs: [], nextId: 1, objects: [], requests: [], cancel: false, opened: null };
+  const st = { jobs: [], nextId: 1, objects: [], requests: [], cancel: false, opened: null, workArea: null, keys: {} };
   if (o.busy) st.jobs.push({ id: st.nextId++, kind: 'run', label: 'Someone else', state: 'running', step: '', done: 0, total: 0, started: Date.now() / 1000 });
 
   function send(res, code, body) {
@@ -43,7 +46,38 @@ function start(opts) {
       }
       if (req.method === 'POST' && p === '/api/project/open_or_create') {
         st.opened = body;
-        return send(res, 200, { success: true, project: { shot: body.shot_name, first_frame: 1001, last_frame: 1000 + o.frames }, work_dir: body.work_dir });
+        return send(res, 200, { success: true, project: { shot: body.shot_name, first_frame: o.firstFrame, last_frame: o.firstFrame + o.frames - 1 }, work_dir: body.work_dir });
+      }
+      if (req.method === 'PUT' && p === '/api/project/work_area') {
+        st.workArea = body.range;
+        const sh = [o.firstFrame, o.firstFrame + o.frames - 1];
+        return send(res, 200, { range: body.range, shot: sh, effective: body.range || sh, is_whole: !body.range });
+      }
+      if (req.method === 'GET' && /^\/api\/frame\/\d+$/.test(p)) {
+        res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': JPEG.length });
+        return res.end(JPEG);
+      }
+      if (req.method === 'GET' && /^\/api\/object\/[^/]+\/frame\/\d+$/.test(p)) {
+        res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': JPEG.length });
+        return res.end(JPEG);
+      }
+      if ((m = p.match(/^\/api\/object\/([^/]+)\/points\/(\d+)$/))) {
+        const pts = [].concat(body.positive || [], body.negative || []);
+        const bad = pts.find(q => !(q[0] >= 0 && q[0] < o.width && q[1] >= 0 && q[1] < o.height));
+        if (bad) return send(res, 400, { detail: 'Punkt poza kadrem [' + bad + '] (kadr ' + o.width + '×' + o.height + ' px) – kliknij na obrazie' });
+        if (o.pointsEmpty) return send(res, 200, { success: true, frame: +m[2], empty: true, detail: 'SAM 3.1 nie znalazł obiektu przy tych punktach – dodaj punkt + wyraźnie na obiekcie' });
+        st.keys[decodeURIComponent(m[1])] = { frame: +m[2], kind: 'points' };
+        return send(res, 200, { success: true, frame: +m[2], key: { frame: +m[2], author: 'user', kind: 'points' } });
+      }
+      if ((m = p.match(/^\/api\/object\/([^/]+)\/finalize$/))) {
+        if (o.finalizeError) return send(res, 409, { detail: o.finalizeError });
+        return send(res, 200, { success: true, run: 'v001', object: decodeURIComponent(m[1]) });
+      }
+      if (req.method === 'POST' && p === '/api/export') {
+        const root = (st.opened ? st.opened.work_dir : 'W').split('\\').join('/') + '/export/mattes/';
+        const objs = (body.objects || []).map(n => ({ name: n, matte: root + n + '/' + n + '_####.png',
+          version: body.source === 'core' ? 'core' : 'v001', edge_mode: body.source === 'core' ? 'core' : 'matanyone' }));
+        return send(res, 200, { success: true, outputs: { objects: objs }, source: body.source, scope: body.scope });
       }
       if (req.method === 'GET' && p === '/api/objects') return send(res, 200, { objects: st.objects, groups: [] });
       if (req.method === 'POST' && p === '/api/object') {
@@ -58,7 +92,7 @@ function start(opts) {
       if ((m = p.match(/^\/api\/object\/([^/]+)\/choose$/))) return send(res, 200, { success: true });
       if ((m = p.match(/^\/api\/object\/([^/]+)\/compute_all$/))) {
         const name = decodeURIComponent(m[1]);
-        const j = { id: st.nextId++, kind: 'compute_all', label: 'Przelicz nieaktualne: ' + name, state: 'running', step: 'rdzeń', done: 0, total: o.frames, unit: 'frames', obj: name, started: Date.now() / 1000 };
+        const j = { id: st.nextId++, kind: 'compute_all', label: 'Przelicz nieaktualne: ' + name, state: 'running', step: 'rdzeń', done: 0, total: st.workArea ? st.workArea[1] - st.workArea[0] + 1 : o.frames, unit: 'frames', obj: name, started: Date.now() / 1000 };
         st.jobs.push(j);
         const t = setInterval(() => {
           if (st.cancel) {
@@ -68,7 +102,7 @@ function start(opts) {
           j.done++; j.thumb = { frame: 1000 + j.done, seq: j.done };
           if (j.done >= j.total) {
             clearInterval(t); j.state = 'done'; j.ended = Date.now() / 1000;
-            send(res, 200, { success: true });
+            send(res, 200, { success: true, mask12_error: null, frames: [1, j.total] });
           }
         }, o.frameMs);
         return undefined;

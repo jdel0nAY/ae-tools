@@ -3,10 +3,13 @@
 A dockable After Effects panel that sends a shot to [MatteDesk](https://github.com/fishfinger44/MatteDesk)
 for AI matting and brings the mattes back, while After Effects stays usable.
 
-**Status: in development, not released.** This folder holds the step 0 spike: the panel starts MatteDesk if it
-isn't running, opens the selected layer's footage as a MatteDesk shot, finds one object from a text prompt, runs
-MatteDesk's core pass and shows its progress with a thumbnail of the last finished frame. Mattes coming back into
-the comp, the refine loop, Cryptomatte and the "not the original plate" prerender come in later steps.
+**Status: in development, not released.** Step 1 (one shot): load the plate layer, list the objects to matte
+(a name, a text prompt, include and exclude clicks on the plate's first frame), press **Compute & bring mattes**.
+MatteDesk computes each object in the background with progress and a thumbnail, and the mattes come back as a
+`<shot>_MATTES` precomp just above the plate: one layer per object, the precomp layer switched off so the comp
+looks the same until you use a matte (for example as a track matte). A second run reuses the precomp. Only the
+frames between the layer's in and out points are computed. The refine loop, Cryptomatte and the "not the original
+plate" prerender come in later steps.
 
 ## How it works
 
@@ -14,8 +17,9 @@ the comp, the refine loop, Cryptomatte and the "not the original plate" prerende
   Node's `http` module, asynchronously, so neither the panel nor After Effects waits on a running job.
 - `host/host.jsx` (ExtendScript) reads the selected layer: file, fps, size, frame count, and warnings when the
   layer isn't the original plate (effects, masks, time remap, stretch, frame blending, transforms, size mismatch).
-- `js/flow.js` is the Compute flow (open or create the shot, create the object, detect, key, compute, follow
-  progress). It has no DOM or AE code, so it is tested in plain Node against `tests/mock_mattedesk.js`.
+- `js/flow.js` is the Compute flow (open or create the shot, set the frame range, key each object from its
+  clicks or its prompt, compute them one by one, then one export for all, so front objects are subtracted from
+  the ones behind as in MatteDesk). It has no DOM or AE code, so it is tested in plain Node against `tests/mock_mattedesk.js`.
 - MatteDesk projects go in a `_md2ae` folder next to the footage.
 
 ## Requirements
@@ -27,7 +31,11 @@ the comp, the refine loop, Cryptomatte and the "not the original plate" prerende
   (`HKCU\Software\Adobe\CSXS.<n>`, `n` = 12 for After Effects 2025-2026), and this folder linked or copied into
   `%APPDATA%\Adobe\CEP\extensions\`. Then open **Window > Extensions (Legacy) > jd_MatteDesk2AE**.
 
-## Model licences
+## Model licences and the Commercial-safe switch
+
+**Commercial-safe** (on by default) keeps the mattes on SAM 3.1's core (hard edges). Off, the panel also runs
+MatAnyone2 for soft edges and falls back to the SAM 3.1 core if MatAnyone2 isn't installed in MatteDesk's ComfyUI.
+Every precomp, matte layer and footage item gets a comment naming the models used.
 
 MatteDesk's own licence list says several of its edge models are for non-commercial use only (MatAnyone2,
 CoTracker3, VideoMaMa, ViTMatte's Adobe-trained weights), while SAM 3.1 allows commercial use. Check

@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>jd_MatteDesk2AE</title>
 <link rel="stylesheet" href="css/panel.css">
 </head>
@@ -14,19 +15,30 @@
 
   <section>
     <button type="button" id="loadBtn" class="wide">Load selected layer</button>
-    <div id="layer" class="muted">No layer loaded.</div>
+    <div id="layer" class="muted">Select the plate layer in a comp, then load it.</div>
     <ul id="issues" hidden></ul>
   </section>
 
+  <section id="plateBox" hidden>
+    <div class="plate">
+      <img id="plate" alt="First frame of the plate: click to place include and exclude points">
+      <svg id="dots" aria-hidden="true"></svg>
+    </div>
+    <div id="plateHint" class="muted">Click: include · Alt+click: exclude · click a dot to remove it</div>
+  </section>
+
   <section>
-    <label for="objName">Object</label>
-    <input id="objName" type="text" value="ball" spellcheck="false">
-    <label for="prompt">Prompt</label>
-    <input id="prompt" type="text" value="red ball" spellcheck="false">
+    <div class="row head"><label>Objects</label><button type="button" id="addObj" class="small">+ Object</button></div>
+    <div id="objs"></div>
+  </section>
+
+  <section>
+    <label class="check"><input type="checkbox" id="safe" checked> Commercial-safe</label>
+    <div id="safeNote" class="muted"></div>
   </section>
 
   <section class="row">
-    <button type="button" id="computeBtn" class="go" disabled>Compute</button>
+    <button type="button" id="computeBtn" class="go" disabled>Compute &amp; bring mattes</button>
     <button type="button" id="cancelBtn" disabled>Cancel</button>
   </section>
 

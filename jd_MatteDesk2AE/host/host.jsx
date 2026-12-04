@@ -84,10 +84,104 @@ function md2ae_layerInfo() {
             inPoint: L.inPoint,
             outPoint: L.outPoint,
             compName: comp.name,
+            compId: comp.id,
+            layerIndex: L.index,
+            pixelAspect: src.pixelAspect,
+            duration: src.duration,
             compFps: comp.frameRate,
             issues: issues
         });
     } catch (e) {
         return md2ae_err('Host script error: ' + e.toString() + (e.line ? ' (line ' + e.line + ')' : ''));
+    }
+}
+
+function md2ae_findFolder(name, parent) {
+    for (var i = 1; i <= app.project.numItems; i++) {
+        var it = app.project.item(i);
+        if (it instanceof FolderItem && it.name === name && it.parentFolder === parent) return it;
+    }
+    var f = app.project.items.addFolder(name);
+    f.parentFolder = parent;
+    return f;
+}
+
+function md2ae_findComp(name, folder) {
+    for (var i = 1; i <= folder.numItems; i++) {
+        var it = folder.item(i);
+        if (it instanceof CompItem && it.name === name) return it;
+    }
+    return null;
+}
+
+// Step 1: the mattes MatteDesk exported, as a <shot>_MATTES precomp just above the plate.
+// a = { compId, layerIndex, layerName, shot, fps, width, height, pixelAspect, duration, firstFrame, label,
+//       mattes: [{ name, firstFile, startFrame }] }   (startFrame = MatteDesk frame of the first matte file)
+// Inside the precomp one layer per object, named after it, timed so precomp time 0 = source frame 0 of the plate.
+// The precomp layer in the plate's comp is switched off: the comp looks the same until you use a matte.
+// A second run reuses the precomp and swaps the sources, so track mattes set on it keep working.
+function md2ae_buildMattes(a) {
+    app.beginUndoGroup('jd_MatteDesk2AE: bring back mattes');
+    try {
+        var comp = app.project.itemByID(a.compId);
+        if (!comp || !(comp instanceof CompItem)) return md2ae_err('The comp of the plate is gone (closed or deleted).');
+        var plate = (a.layerIndex >= 1 && a.layerIndex <= comp.numLayers) ? comp.layer(a.layerIndex) : null;
+        if (!plate || plate.name !== a.layerName) {
+            plate = null;
+            for (var p = 1; p <= comp.numLayers; p++) { if (comp.layer(p).name === a.layerName) { plate = comp.layer(p); break; } }
+        }
+        if (!plate) return md2ae_err('The plate layer "' + a.layerName + '" is no longer in "' + comp.name + '".');
+
+        var root = md2ae_findFolder('jd_MatteDesk2AE', app.project.rootFolder);
+        var folder = md2ae_findFolder(a.shot, root);
+        var mcName = a.shot + '_MATTES';
+        var mc = md2ae_findComp(mcName, folder);
+        var made = false;
+        if (!mc) {
+            mc = app.project.items.addComp(mcName, a.width, a.height, a.pixelAspect || 1, a.duration, a.fps);
+            mc.parentFolder = folder;
+            made = true;
+        }
+        mc.comment = a.label;
+        var done = [];
+        for (var i = 0; i < a.mattes.length; i++) {
+            var m = a.mattes[i];
+            var f = new File(m.firstFile);
+            if (!f.exists) return md2ae_err('Matte file not found: ' + f.fsName);
+            var io = new ImportOptions(f);
+            io.sequence = true;
+            var item = app.project.importFile(io);
+            item.mainSource.conformFrameRate = a.fps;
+            item.name = a.shot + '_' + m.name + '_matte';
+            item.parentFolder = folder;
+            item.comment = a.label;
+            var L = null;
+            for (var k = 1; k <= mc.numLayers; k++) { if (mc.layer(k).name === m.name) { L = mc.layer(k); break; } }
+            if (L) {
+                var old = L.source;
+                L.replaceSource(item, false);
+                if (old && old !== item && old.usedIn.length === 0) old.remove();
+            } else {
+                L = mc.layers.add(item);
+                L.name = m.name;
+            }
+            L.startTime = (m.startFrame - a.firstFrame) / a.fps;
+            L.comment = a.label;
+            done.push(m.name);
+        }
+        var holder = null;
+        for (var q = 1; q <= comp.numLayers; q++) { if (comp.layer(q).source === mc) { holder = comp.layer(q); break; } }
+        if (!holder) {
+            holder = comp.layers.add(mc);
+            holder.moveBefore(plate);
+            holder.startTime = plate.startTime;
+            holder.enabled = false;
+        }
+        holder.comment = a.label;
+        return md2ae_json({ ok: true, comp: mcName, newComp: made, objects: done, holderIndex: holder.index });
+    } catch (e) {
+        return md2ae_err('Host script error: ' + e.toString() + (e.line ? ' (line ' + e.line + ')' : ''));
+    } finally {
+        app.endUndoGroup();
     }
 }
