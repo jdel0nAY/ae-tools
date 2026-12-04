@@ -177,6 +177,8 @@ function md2ae_buildMattes(a) {
             holder.startTime = plate.startTime;
             holder.enabled = false;
         }
+        holder.inPoint = plate.inPoint;     // same frames as the plate (the mattes stop where the plate does)
+        holder.outPoint = plate.outPoint;
         holder.comment = a.label;
         return md2ae_json({ ok: true, comp: mcName, newComp: made, objects: done, holderIndex: holder.index });
     } catch (e) {

@@ -89,6 +89,9 @@ function startStallMeter(everyMs) {
 // MatteDesk answers in Polish. Known messages get an English line first; the original stays in brackets.
 const KNOWN_ERRORS = [
   [/ComfyUI nie odpowiada/i, () => 'ComfyUI is not answering. MatteDesk starts it on demand; it may still be booting.'],
+  [/brakuje w[ęe]z[łl]a\s+(Plate[A-Za-z0-9_]+)/i, m => 'ComfyUI has no ' + m[1] + ' node: MatteDesk\'s own node pack ' +
+    'ComfyUI-PlateMatte is not in the ComfyUI it uses. MatteDesk needs it for EXR and 10-bit plates (ProRes, DPX); it ships ' +
+    'in MatteDesk\'s handoff\\comfy\\custom_nodes folder. Install it, restart ComfyUI, then check MatteDesk\'s Doctor.'],
   [/brakuje w[ęe]z[łl]a\s+([A-Za-z0-9_]+)/i, m => 'ComfyUI has no ' + m[1] + ' node. MatteDesk needs a ComfyUI with SAM 3.1 in its core ' +
     '(MatteDesk was tested on ComfyUI 0.44.2), and MatteDesk\'s own node packs for MatAnyone2. Update ComfyUI, then check MatteDesk\'s Doctor.'],
   [/Brak modelu ([^:]+):\s*(\S+)/i, m => 'MatteDesk cannot find the ' + m[1].trim() + ' model file (' + m[2] + ') in the models folder it ' +

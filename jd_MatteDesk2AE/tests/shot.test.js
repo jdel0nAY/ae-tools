@@ -151,3 +151,9 @@ test('mattesArgs: what the host script gets to build <shot>_MATTES', () => {
   // the call string the panel sends is plain ES3 (object literal)
   assert.doesNotThrow(() => new Function('md2ae_buildMattes', 'return md2ae_buildMattes(' + JSON.stringify(a) + ')')(x => x));
 });
+
+test('explain: a missing Plate* node points at MatteDesk\'s ComfyUI-PlateMatte pack', () => {
+  const s = flow.explain('ComfyUI: brakuje węzła PlateLoadEXR');
+  assert.match(s, /^ComfyUI has no PlateLoadEXR node: MatteDesk's own node pack ComfyUI-PlateMatte/);
+  assert.match(flow.explain('brakuje węzła SAM3_Detect'), /SAM 3\.1 in its core/);
+});
