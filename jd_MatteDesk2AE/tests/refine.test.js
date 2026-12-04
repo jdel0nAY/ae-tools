@@ -68,7 +68,7 @@ const inside = (q, b) => q[0] > b[0] && q[0] < b[2] && q[1] > b[1] && q[1] < b[3
 
 test('maskPoints: a loose rectangle gives include clicks deep inside and exclude clicks just outside', () => {
   const r = flow.maskPoints([{ mode: 'add', points: [[400, 200], [800, 200], [800, 500], [400, 500]] }], 1280, 720);
-  assert.ok(r.positive.length >= 1 && r.positive.length <= 4);
+  assert.ok(r.positive.length >= 1 && r.positive.length <= 3);
   r.positive.forEach(q => assert.ok(inside(q, [440, 230, 760, 470]), 'deep inside: ' + q));
   assert.strictEqual(r.negative.length, 4);
   r.negative.forEach(q => assert.ok(!inside(q, [400, 200, 800, 500]), 'outside: ' + q));
@@ -100,6 +100,18 @@ test('keyFromMasks: AE masks become SAM 3.1 clicks on the current frame, never a
     assert.deepStrictEqual(p[0].body.positive, k.positive);
     assert.strictEqual(p[0].body.prompt, 'car');
     assert.strictEqual(k.sentKey, flow.keySig('car', k.positive, k.negative, 1));
+  }));
+
+test('keyFromMasks replaces the old polygon key from AE masks, but never a brush key made in MatteDesk', () =>
+  withMock({ keptKinds: { car: 'polygon', soldier: 'brush' } }, async (m, client) => {
+    m.st.objects.push({ name: 'car', prompts: [] }, { name: 'soldier', prompts: [] });
+    const md = { frameIndex: 0, masks: [{ mode: 'add', points: [[400, 200], [800, 200], [800, 500], [400, 500]] }] };
+    const size = { width: 1280, height: 720 };
+    await flow.keyFromMasks(client, SHOT, { name: 'car' }, md, {}, size);
+    assert.strictEqual(reqs(m, 'DELETE', /\/car\/keys\/1$/).length, 1);
+    assert.strictEqual(reqs(m, 'POST', /\/car\/points\/1$/).length, 2);
+    await assert.rejects(flow.keyFromMasks(client, SHOT, { name: 'soldier' }, md, {}, size), /has a brush key made in MatteDesk/);
+    assert.strictEqual(reqs(m, 'DELETE', /\/soldier\//).length, 0);
   }));
 
 test('keyFromMasks refuses no add mask, and a time outside the range', () =>

@@ -12,7 +12,7 @@ function start(opts) {
   // finalizeError: detail of a 409 from finalize (e.g. a missing MatAnyone2 node). firstFrame: MatteDesk's first frame.
   // coreDone: objects whose stage strip says the core is current. dieOnCompute: the server dies mid compute_all (MemoryError).
   const o = Object.assign({ frames: 20, frameMs: 40, busy: false, detectNone: false, detectErrors: [], pointsEmpty: false,
-    finalizeError: null, activeStale: false, activeEdge: null, firstFrame: 1001, width: 1280, height: 720, coreDone: [], dieOnCompute: false }, opts || {});
+    finalizeError: null, activeStale: false, activeEdge: null, firstFrame: 1001, width: 1280, height: 720, coreDone: [], dieOnCompute: false, keptKinds: {} }, opts || {});
   const detectErrors = o.detectErrors.slice();
   const st = { jobs: [], nextId: 1, objects: [], requests: [], cancel: false, opened: null, workArea: null, keys: {} };
   if (o.busy) st.jobs.push({ id: st.nextId++, kind: 'run', label: 'Someone else', state: 'running', step: '', done: 0, total: 0, started: Date.now() / 1000 });
@@ -68,8 +68,15 @@ function start(opts) {
         const bad = pts.find(q => !(q[0] >= 0 && q[0] < o.width && q[1] >= 0 && q[1] < o.height));
         if (bad) return send(res, 400, { detail: 'Punkt poza kadrem [' + bad + '] (kadr ' + o.width + '×' + o.height + ' px) – kliknij na obrazie' });
         if (o.pointsEmpty) return send(res, 200, { success: true, frame: +m[2], empty: true, detail: 'SAM 3.1 nie znalazł obiektu przy tych punktach – dodaj punkt + wyraźnie na obiekcie' });
+        const kk = o.keptKinds[decodeURIComponent(m[1])];
+        if (kk) return send(res, 200, { success: true, frame: +m[2], kept: kk, detail: 'klatka ma klucz' });
         st.keys[decodeURIComponent(m[1])] = { frame: +m[2], kind: 'points' };
         return send(res, 200, { success: true, frame: +m[2], key: { frame: +m[2], author: 'user', kind: 'points' } });
+      }
+      if ((m = p.match(/^\/api\/object\/([^/]+)\/keys\/(\d+)$/)) && req.method === 'DELETE') {
+        if (url.searchParams.get('confirm') !== 'true') return send(res, 400, { detail: 'wymaga potwierdzenia' });
+        delete o.keptKinds[decodeURIComponent(m[1])];
+        return send(res, 200, { success: true });
       }
       if ((m = p.match(/^\/api\/object\/([^/]+)\/keys\/(\d+)$/)) && req.method === 'POST') {
         if (!(body.polygons || []).some(q => q.mode === 'add')) return send(res, 400, { detail: 'Pusta maska klucza' });

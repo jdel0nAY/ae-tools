@@ -280,7 +280,7 @@ async function followJob(client, start, kind, hooks, opts, pings) {
   return {
     ok,
     result: settled.ok ? settled.r : null,
-    error: settled.ok ? (job && job.error ? explain(job.error) : null) : explain(settled.e.message),
+    error: job && job.error ? explain(job.error) : (settled.ok ? null : explain(settled.e.message)),
     job,
     seconds: Math.round((Date.now() - t0) / 100) / 10
   };
@@ -367,7 +367,9 @@ async function shotSteps(client, info, objects, settings, hooks, opts) {
     }
     h.status('Computing "' + name + '"…');
     const r = await followJob(client, () => client.computeAll(name), 'compute_all', h, opts, pings);
-    steps.push({ object: name, stage: 'core', ok: r.ok, error: r.error, seconds: r.seconds, job: r.job && { id: r.job.id, done: r.job.done, total: r.job.total, state: r.job.state } });
+    const cr = r.result || {};
+    steps.push({ object: name, stage: 'core', ok: r.ok, error: r.error, seconds: r.seconds, job: r.job && { id: r.job.id, done: r.job.done, total: r.job.total, state: r.job.state },
+      recomputed: cr.recomputed, cached: cr.cached, cropsRecomputed: cr.crops_recomputed, cropsReason: cr.crops_reason });
     if (!r.ok) return finish(false, r.error);
     if (r.result && r.result.mask12_error) h.log('"' + name + '": ' + explain(r.result.mask12_error));
   }
@@ -447,7 +449,7 @@ async function runCompute(client, info, object, hooks, opts) {
 // AE masks on the plate layer turned into SAM 3.1 clicks on one frame (from md2ae_maskKeys in host.jsx), so SAM draws
 // the real outline: a loose rectangle around a car gives the car, not a rectangle (MT step 2, 12-04).
 // masks: [{ name, mode: 'add' | 'remove', points: [[x, y], ...] }] in plate pixels.
-// Include clicks: up to 4 points deep inside the Add masks (and outside every Subtract mask), spread apart.
+// Include clicks: up to 3 points deep inside the Add masks (and outside every Subtract mask), spread apart.
 // Exclude clicks: the deepest point of each Subtract mask, and one just outside each side of the Add masks' box.
 function insidePoly(x, y, p) {
   let c = false;
@@ -489,16 +491,17 @@ function maskPoints(masks, width, height) {
   const positive = [];
   if (cand.length) {
     const maxD = Math.max.apply(null, cand.map(c => c.d));
-    const deep = cand.filter(c => c.d >= 0.5 * maxD);
+    // only well inside: a loose rectangle's lower half is often ground (MT car, 12-04)
+    const deep = cand.filter(c => c.d >= 0.75 * maxD);
     let pick = deep.reduce((a, c) => (c.d > a.d ? c : a));
     positive.push(pick.q);
-    while (positive.length < 4) {
+    while (positive.length < 3) {
       let best = null, bestD = 0;
       deep.forEach(c => {
         const m = Math.min.apply(null, positive.map(p => Math.hypot(p[0] - c.q[0], p[1] - c.q[1])));
         if (m > bestD) { bestD = m; best = c; }
       });
-      if (!best || bestD < 0.5 * maxD) break;
+      if (!best || bestD < 0.4 * maxD) break;
       positive.push(best.q);
     }
   }
@@ -517,7 +520,7 @@ function maskPoints(masks, width, height) {
 
 // frameIndex: source frame (0 = the movie's first frame) of the comp's current time. On the first frame of the range
 // the clicks also become the object's clicks in the panel (returned), so they show on the plate and can be edited.
-async function keyFromMasks(client, shot, object, maskData, hooks, size) {
+async function keyFromMasks(client, shot, object, maskData, hooks, size, opts) {
   const h = hooksOf(hooks);
   const name = safeName(object.name, 'object');
   const pts = maskPoints(maskData.masks, size.width, size.height);
@@ -533,7 +536,18 @@ async function keyFromMasks(client, shot, object, maskData, hooks, size) {
     h.log('Object "' + name + '" created.');
   }
   h.status('Keying "' + name + '" from the AE masks on frame ' + frame + '…');
-  const r = await client.setPoints(name, frame, { positive: pts.positive, negative: pts.negative, prompt: prompt || null });
+  const o = optsOf(opts);
+  const send = () => whenComfyReady(() => client.setPoints(name, frame, { positive: pts.positive, negative: pts.negative, prompt: prompt || null }),
+    h, o.comfyWaitMs, o.comfyEveryMs);
+  let r = await send();
+  if (r.kept === 'polygon') {
+    // the polygon key the first step 2 build made from AE masks: replace it (MatteDesk keeps it in its key undo history)
+    await client.deleteKey(name, frame);
+    h.log('Replaced the old mask-shaped key of "' + name + '" on frame ' + frame + '.');
+    r = await send();
+  }
+  if (r.kept) throw new Error('Frame ' + frame + ' of "' + name + '" has a ' + r.kept + ' key made in MatteDesk; the masks do not ' +
+    'overwrite it. Delete that key in MatteDesk, or move the time indicator to another frame.');
   if (r.empty) throw new Error(explain(r.detail || ('SAM 3.1 found nothing inside the masks for "' + name + '".')));
   h.log('"' + name + '" keyed on frame ' + frame + ' from ' + pts.positive.length + ' include / ' + pts.negative.length +
     ' exclude click(s) taken from the AE masks.');

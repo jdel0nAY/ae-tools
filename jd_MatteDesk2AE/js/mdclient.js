@@ -88,6 +88,9 @@ function createClient(opts) {
     setPoints: (name, frame, pts) =>
       request('POST', '/api/object/' + enc(name) + '/points/' + enc(frame), pts, 600000).then(json),
     // A key from a mask: polygons [{mode: 'add'|'remove', p: [[x, y], ...]}] on an empty base (source 'empty').
+    // Deletes a key; a user's key needs confirm=true (MatteDesk keeps an undo history of keys).
+    deleteKey: (name, frame) =>
+      request('DELETE', '/api/object/' + enc(name) + '/keys/' + enc(frame) + '?confirm=true', undefined, 30000).then(json),
     saveKey: (name, frame, body) =>
       request('POST', '/api/object/' + enc(name) + '/keys/' + enc(frame), body, 60000).then(json),
     // Long jobs, no timeout, like computeAll.
