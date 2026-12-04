@@ -40,3 +40,4 @@ button.small{padding:2px 7px;font-size:11px}
 .obj.on{border-color:var(--accent);background:#2a2520}
 .obj .pts{color:var(--muted);min-width:2.5em;text-align:right}
 label.check{display:flex;align-items:center;gap:6px;color:var(--fg);font-size:12px}
+#openBtn,#updateBtn{flex:1}

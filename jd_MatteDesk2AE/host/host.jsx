@@ -58,7 +58,6 @@ function md2ae_layerInfo() {
         var fps = src.frameRate || ms.conformFrameRate || ms.nativeFrameRate || comp.frameRate;
         if (ms.isStill) issues.push('The source is a still image, not a sequence or movie.');
         if (L.effect && L.effect.numProperties > 0) issues.push('The layer has effects.');
-        if (L.mask && L.mask.numProperties > 0) issues.push('The layer has masks.');
         if (L.timeRemapEnabled) issues.push('Time remap is on.');
         if (!md2ae_near(L.stretch, 100)) issues.push('Time stretch is ' + L.stretch + '%.');
         if (L.frameBlendingType !== FrameBlendingType.NO_FRAME_BLEND) issues.push('Frame blending is on.');
@@ -185,5 +184,55 @@ function md2ae_buildMattes(a) {
         return md2ae_err('Host script error: ' + e.toString() + (e.line ? ' (line ' + e.line + ')' : ''));
     } finally {
         app.endUndoGroup();
+    }
+}
+
+function md2ae_findPlate(a) {
+    var comp = app.project.itemByID(a.compId);
+    if (!comp || !(comp instanceof CompItem)) return { error: 'The comp of the plate is gone (closed or deleted).' };
+    var plate = (a.layerIndex >= 1 && a.layerIndex <= comp.numLayers) ? comp.layer(a.layerIndex) : null;
+    if (!plate || plate.name !== a.layerName) {
+        plate = null;
+        for (var p = 1; p <= comp.numLayers; p++) { if (comp.layer(p).name === a.layerName) { plate = comp.layer(p); break; } }
+    }
+    if (!plate) return { error: 'The plate layer "' + a.layerName + '" is no longer in "' + comp.name + '".' };
+    return { comp: comp, plate: plate };
+}
+
+// Step 2: the masks on the plate layer at the comp's current time, as polygons in plate pixels (mask paths are in
+// layer space = plate pixels while the layer is not moved, scaled or rotated). Bezier segments are sampled.
+// a = { compId, layerIndex, layerName, fps }. Inverted masks are skipped (MatteDesk keys are filled shapes).
+function md2ae_maskKeys(a) {
+    try {
+        var f = md2ae_findPlate(a);
+        if (f.error) return md2ae_err(f.error);
+        var comp = f.comp, L = f.plate, t = comp.time;
+        var masks = [], skipped = [];
+        var group = L.property('ADBE Mask Parade');
+        var n = group ? group.numProperties : 0;
+        if (!n) return md2ae_err('The plate layer has no masks. Draw a closed mask around the object (Mask Mode None keeps the comp unchanged).');
+        for (var i = 1; i <= n; i++) {
+            var mk = group.property(i);
+            if (mk.inverted) { skipped.push(mk.name + ' (inverted)'); continue; }
+            var shape = mk.property('ADBE Mask Shape').valueAtTime(t, false);
+            if (!shape.closed) { skipped.push(mk.name + ' (open path)'); continue; }
+            var v = shape.vertices, ti = shape.inTangents, to = shape.outTangents, pts = [];
+            for (var k = 0; k < v.length; k++) {
+                var k2 = (k + 1) % v.length;
+                var p0 = v[k], p1 = [v[k][0] + to[k][0], v[k][1] + to[k][1]];
+                var p2 = [v[k2][0] + ti[k2][0], v[k2][1] + ti[k2][1]], p3 = v[k2];
+                var straight = to[k][0] === 0 && to[k][1] === 0 && ti[k2][0] === 0 && ti[k2][1] === 0;
+                var steps = straight ? 1 : 12;
+                for (var s = 0; s < steps; s++) {
+                    var u = s / steps, w = 1 - u;
+                    pts.push([Math.round((w * w * w * p0[0] + 3 * w * w * u * p1[0] + 3 * w * u * u * p2[0] + u * u * u * p3[0]) * 10) / 10,
+                              Math.round((w * w * w * p0[1] + 3 * w * w * u * p1[1] + 3 * w * u * u * p2[1] + u * u * u * p3[1]) * 10) / 10]);
+                }
+            }
+            masks.push({ name: mk.name, mode: mk.maskMode === MaskMode.SUBTRACT ? 'remove' : 'add', points: pts });
+        }
+        return md2ae_json({ ok: true, frameIndex: Math.round((t - L.startTime) * a.fps), time: t, masks: masks, skipped: skipped });
+    } catch (e) {
+        return md2ae_err('Host script error: ' + e.toString() + (e.line ? ' (line ' + e.line + ')' : ''));
     }
 }

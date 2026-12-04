@@ -53,6 +53,9 @@
   }
   function refreshButtons() {
     $('computeBtn').disabled = !(serverUp && layerInfo && !busy && objects.length);
+    $('updateBtn').disabled = $('computeBtn').disabled;
+    $('openBtn').disabled = !(serverUp && shot && !busy);
+    $('maskBtn').disabled = !(serverUp && shot && !busy && objects[active]);
     $('cancelBtn').disabled = !busy;
     $('loadBtn').disabled = busy;
     $('addObj').disabled = busy;
@@ -112,11 +115,12 @@
       row.addEventListener('click', function () { if (active !== i) { active = i; renderObjects(); drawDots(); } });
       var name = el('input'); name.type = 'text'; name.value = o.name; name.placeholder = 'name'; name.spellcheck = false;
       name.setAttribute('aria-label', 'Object name');
-      name.addEventListener('input', function () { o.name = name.value; saveObjects(); });
+      name.addEventListener('input', function () { o.name = name.value; o.keyed = false; saveObjects(); });
       var prompt = el('input'); prompt.type = 'text'; prompt.value = o.prompt; prompt.placeholder = 'prompt, e.g. person';
       prompt.spellcheck = false; prompt.setAttribute('aria-label', 'Prompt for ' + (o.name || 'object'));
       prompt.addEventListener('input', function () { o.prompt = prompt.value; saveObjects(); });
-      var pts = el('span', 'pts mono', (o.positive.length ? o.positive.length + '+' : '') + (o.negative.length ? ' ' + o.negative.length + '−' : ''));
+      var pts = el('span', 'pts mono', (o.positive.length ? o.positive.length + '+' : '') + (o.negative.length ? ' ' + o.negative.length + '−' : '') +
+        (o.keyed ? ' mask' : ''));
       var chk = el('button', 'small chk', 'Check'); chk.type = 'button';
       chk.title = 'Ask MatteDesk for this object on the first frame and show its outline';
       chk.addEventListener('click', function (ev) { ev.stopPropagation(); checkObject(o); });
@@ -294,13 +298,18 @@
 
   $('cancelBtn').addEventListener('click', function () { cancelled = true; $('cancelBtn').disabled = true; });
 
-  $('computeBtn').addEventListener('click', function () {
+  $('computeBtn').addEventListener('click', function () { run(false); });
+  $('updateBtn').addEventListener('click', function () { run(true); });
+
+  // Compute (keys every object, then computes) or Update (keeps MatteDesk's keys and refinements, recomputes what is
+  // stale, exports again); both end by building or refreshing <shot>_MATTES.
+  function run(update) {
     if (!layerInfo) return;
     busy = true; cancelled = false; refreshButtons();
     $('fill').style.width = '0%'; $('thumb').hidden = true; $('counts').textContent = '';
     var meter = flow.startStallMeter(250);
     var started = new Date();
-    var list = objects.map(function (o) { return { name: o.name, prompt: o.prompt, positive: o.positive.slice(), negative: o.negative.slice() }; });
+    var list = objects.map(function (o) { return { name: o.name, prompt: o.prompt, positive: o.positive.slice(), negative: o.negative.slice(), keyed: !!o.keyed }; });
     var hooks = {
       log: log,
       status: function (s) { $('step').textContent = s; },
@@ -310,7 +319,7 @@
       isCancelled: function () { return cancelled; }
     };
     var result = null, built = null;
-    flow.runShot(client, layerInfo, list, { commercialSafe: settings.commercialSafe }, hooks).then(function (res) {
+    flow.runShot(client, layerInfo, list, { commercialSafe: settings.commercialSafe, update: update }, hooks).then(function (res) {
       result = res;
       if (!res.ok) throw new Error(res.error || 'stopped');
       $('step').textContent = 'Bringing the mattes into After Effects…';
@@ -318,7 +327,8 @@
         built = JSON.parse(r);
         if (!built.ok) throw new Error(built.error);
         $('fill').style.width = '100%';
-        $('step').textContent = 'Done in ' + res.seconds + ' s: ' + built.comp + ' with ' + built.objects.join(', ') + ' (layer switched off above the plate).';
+        $('step').textContent = (update ? 'Updated' : 'Done') + ' in ' + res.seconds + ' s: ' + built.comp + ' with ' + built.objects.join(', ') +
+          (built.newComp ? ' (layer switched off above the plate).' : ' (sources swapped in place).');
         log('Mattes in ' + built.comp + ' (' + res.label + ').');
       });
     }).catch(function (e) {
@@ -335,12 +345,48 @@
       }
       busy = false; refreshButtons(); checkServer();
     });
+  }
+
+  // Open the shot in MatteDesk's own page (its server already has this shot open).
+  $('openBtn').addEventListener('click', function () {
+    var url = 'http://127.0.0.1:8765/';
+    try {
+      if (window.cep && window.cep.util && window.cep.util.openURLInDefaultBrowser) window.cep.util.openURLInDefaultBrowser(url);
+      else req('child_process').spawn('cmd', ['/c', 'start', '', url], { windowsHide: true, detached: true }).unref();
+      log('Opened MatteDesk (' + url + '). Refine there, then press Update mattes.');
+    } catch (e) { log('Could not open MatteDesk: ' + e.message); }
+  });
+
+  // The plate layer's masks at the current time as the selected object's key.
+  $('maskBtn').addEventListener('click', function () {
+    var o = objects[active];
+    if (!o || !shot || busy) return;
+    busy = true; refreshButtons();
+    var args = { compId: layerInfo.compId, layerIndex: layerInfo.layerIndex, layerName: layerInfo.layerName, fps: layerInfo.fps };
+    var h = { log: log, status: function (s) { $('step').textContent = s; } };
+    host('md2ae_maskKeys(' + JSON.stringify(args) + ')').then(function (r) {
+      var mk = JSON.parse(r);
+      if (!mk.ok) throw new Error(mk.error);
+      if (mk.skipped.length) log('Masks left out: ' + mk.skipped.join(', ') + '.');
+      return flow.keyFromMasks(client, shot, o, mk, h);
+    }).then(function (k) {
+      o.keyed = true; saveObjects(); renderObjects();
+      return client.frameImage(k.frame).then(function (still) {
+        return client.objectKeyMask(k.name, k.frame).then(function (mask) { return tintPlate(still, mask); });
+      }).then(function (uri) {
+        if (uri) showPlate(uri);
+        $('step').textContent = '"' + k.name + '" keyed from the AE masks on frame ' + k.frame + '. Compute to track it.';
+      });
+    }).catch(function (e) {
+      $('step').textContent = flow.explain(e.message);
+      log(flow.explain(e.message));
+    }).then(function () { busy = false; refreshButtons(); });
   });
 
   // Run report for MASTER TESTER: what ran, which models, how responsive AE stayed.
   function writeReport(res, built, stall, list, started) {
     var report = {
-      tool: 'jd_MatteDesk2AE', step: 1, started: started.toISOString(), finished: new Date().toISOString(),
+      tool: 'jd_MatteDesk2AE', step: 2, update: !!res.update, started: started.toISOString(), finished: new Date().toISOString(),
       mattedesk: mdVersion, ok: res.ok, error: res.error, seconds: res.seconds,
       commercialSafe: res.commercialSafe, source: res.source, models: res.models, label: res.label,
       range: res.range, objects: list, steps: res.steps, mattes: res.mattes, ae: built,
@@ -349,7 +395,7 @@
       panelWorstDelayMs: stall.worstLateMs, aeRoundTrip: res.hostPing
     };
     try {
-      var p = pathMod.join(res.workDir, 'md2ae_step1_report.json');
+      var p = pathMod.join(res.workDir, 'md2ae_report.json');
       fs.mkdirSync(res.workDir, { recursive: true });
       fs.writeFileSync(p, JSON.stringify(report, null, 2));
       log('Report saved: ' + p);

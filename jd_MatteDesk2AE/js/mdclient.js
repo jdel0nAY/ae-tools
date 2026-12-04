@@ -85,6 +85,9 @@ function createClient(opts) {
     // Include / exclude clicks (plate pixels) on one frame = that frame's key. 200 with empty:true = nothing found.
     setPoints: (name, frame, pts) =>
       request('POST', '/api/object/' + enc(name) + '/points/' + enc(frame), pts, 600000).then(json),
+    // A key from a mask: polygons [{mode: 'add'|'remove', p: [[x, y], ...]}] on an empty base (source 'empty').
+    saveKey: (name, frame, body) =>
+      request('POST', '/api/object/' + enc(name) + '/keys/' + enc(frame), body, 60000).then(json),
     // Long jobs, no timeout, like computeAll.
     finalize: (name, body) => request('POST', '/api/object/' + enc(name) + '/finalize', body || {}).then(json),
     exportMattes: body => request('POST', '/api/export', body || {}).then(json),

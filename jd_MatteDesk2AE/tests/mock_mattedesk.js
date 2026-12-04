@@ -11,7 +11,7 @@ function start(opts) {
   // pointsEmpty: the points route answers 200 + empty:true (MatteDesk's "nothing found at these clicks").
   // finalizeError: detail of a 409 from finalize (e.g. a missing MatAnyone2 node). firstFrame: MatteDesk's first frame.
   const o = Object.assign({ frames: 20, frameMs: 40, busy: false, detectNone: false, detectErrors: [], pointsEmpty: false,
-    finalizeError: null, firstFrame: 1001, width: 1280, height: 720 }, opts || {});
+    finalizeError: null, activeStale: false, activeEdge: null, firstFrame: 1001, width: 1280, height: 720 }, opts || {});
   const detectErrors = o.detectErrors.slice();
   const st = { jobs: [], nextId: 1, objects: [], requests: [], cancel: false, opened: null, workArea: null, keys: {} };
   if (o.busy) st.jobs.push({ id: st.nextId++, kind: 'run', label: 'Someone else', state: 'running', step: '', done: 0, total: 0, started: Date.now() / 1000 });
@@ -69,14 +69,20 @@ function start(opts) {
         st.keys[decodeURIComponent(m[1])] = { frame: +m[2], kind: 'points' };
         return send(res, 200, { success: true, frame: +m[2], key: { frame: +m[2], author: 'user', kind: 'points' } });
       }
+      if ((m = p.match(/^\/api\/object\/([^/]+)\/keys\/(\d+)$/)) && req.method === 'POST') {
+        if (!(body.polygons || []).some(q => q.mode === 'add')) return send(res, 400, { detail: 'Pusta maska klucza' });
+        st.keys[decodeURIComponent(m[1])] = { frame: +m[2], kind: 'polygon' };
+        return send(res, 200, { success: true, key: { frame: +m[2], author: 'user', kind: 'polygon' } });
+      }
       if ((m = p.match(/^\/api\/object\/([^/]+)\/finalize$/))) {
         if (o.finalizeError) return send(res, 409, { detail: o.finalizeError });
         return send(res, 200, { success: true, run: 'v001', object: decodeURIComponent(m[1]) });
       }
       if (req.method === 'POST' && p === '/api/export') {
+        if (body.source === 'active' && o.activeStale) return send(res, 409, { detail: 'Brak wyniku ze źródła „Aktywna wersja”: x: brak aktualnego wyniku finalnego' });
         const root = (st.opened ? st.opened.work_dir : 'W').split('\\').join('/') + '/export/mattes/';
         const objs = (body.objects || []).map(n => ({ name: n, matte: root + n + '/' + n + '_####.png',
-          version: body.source === 'core' ? 'core' : 'v001', edge_mode: body.source === 'core' ? 'core' : 'matanyone' }));
+          version: body.source === 'core' ? 'core' : 'v001', edge_mode: body.source === 'core' ? 'core' : (body.source === 'active' ? (o.activeEdge || 'matanyone') : 'matanyone') }));
         return send(res, 200, { success: true, outputs: { objects: objs }, source: body.source, scope: body.scope });
       }
       if (req.method === 'GET' && p === '/api/objects') return send(res, 200, { objects: st.objects, groups: [] });

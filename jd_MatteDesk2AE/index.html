@@ -30,6 +30,7 @@
   <section>
     <div class="row head"><label>Objects</label><button type="button" id="addObj" class="small">+ Object</button></div>
     <div id="objs"></div>
+    <button type="button" id="maskBtn" class="small" title="Use the masks drawn on the plate layer, at the current time, as the selected object's key">Key from AE masks</button>
   </section>
 
   <section>
@@ -40,6 +41,11 @@
   <section class="row">
     <button type="button" id="computeBtn" class="go" disabled>Compute &amp; bring mattes</button>
     <button type="button" id="cancelBtn" disabled>Cancel</button>
+  </section>
+
+  <section class="row">
+    <button type="button" id="openBtn" disabled title="Open this shot in MatteDesk to refine keys and edges">Open in MatteDesk</button>
+    <button type="button" id="updateBtn" disabled title="Recompute what changed in MatteDesk and swap the mattes in the _MATTES precomp">Update mattes</button>
   </section>
 
   <section>

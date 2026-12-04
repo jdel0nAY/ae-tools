@@ -266,6 +266,16 @@ const MODELS = {
   matanyone: { label: 'SAM 3.1 + MatAnyone2 (soft edge)', models: ['SAM 3.1', 'MatAnyone2'], commercialOk: false }
 };
 
+// Models behind exported mattes from their edge modes (an update exports whatever is active in MatteDesk).
+// Anything but the SAM 3.1 core counts as non-commercial unless known otherwise.
+function modelsOfEdges(modes) {
+  const ms = Array.from(new Set((modes || []).map(m => m || 'core')));
+  if (!ms.length || ms.every(m => m === 'core')) return MODELS.core;
+  if (ms.every(m => m === 'core' || m === 'matanyone')) return MODELS.matanyone;
+  const other = ms.filter(m => m !== 'core');
+  return { label: 'SAM 3.1 + ' + other.join(' + ') + ' (MatteDesk)', models: ['SAM 3.1'].concat(other), commercialOk: false };
+}
+
 // "…/ball_####.png" + 1012 -> "…/ball_1012.png"
 function frameFile(pattern, frame) {
   return String(pattern).replace(/#+/, m => String(frame).padStart(m.length, '0'));
@@ -289,20 +299,34 @@ async function shotSteps(client, info, objects, settings, hooks, opts) {
   const names = list.map(o => safeName(o.name, 'object'));
   const dup = names.find((n, i) => names.indexOf(n) !== i);
   if (dup) throw new Error('Two objects are called "' + dup + '". Give each one its own name.');
-  for (const o of list) {
-    if (!String(o.prompt || '').trim() && !(o.positive || []).length) throw new Error('"' + o.name + '" needs a prompt or an include click.');
+  // update: the objects were keyed and maybe refined in MatteDesk; recompute what is stale and export again,
+  // never touching their keys.
+  const update = !!settings.update;
+  if (!update) {
+    for (const o of list) {
+      if (!String(o.prompt || '').trim() && !(o.positive || []).length && !o.keyed) throw new Error('"' + o.name + '" needs a prompt or an include click.');
+    }
   }
   const safe = settings.commercialSafe !== false;
 
   const shot = await prepareShot(client, info, h);
   const keyFrame = shot.range.first;   // the clicks are made on the first frame of the range
-  for (const o of list) {
-    if (h.isCancelled()) throw new Error('Cancelled.');
-    await keyObject(client, o, keyFrame, { width: info.width, height: info.height }, h, opts);
+  if (update) {
+    const have = ((await client.objects()).objects || []).map(x => x.name);
+    const missing = names.filter(n => have.indexOf(n) < 0);
+    if (missing.length) throw new Error('Not in MatteDesk yet: ' + missing.join(', ') + '. Compute them first.');
+  } else {
+    for (const o of list) {
+      if (h.isCancelled()) throw new Error('Cancelled.');
+      if (o.keyed && !(o.positive || []).length && !String(o.prompt || '').trim()) continue;   // keyed from AE masks already
+      await keyObject(client, o, keyFrame, { width: info.width, height: info.height }, h, opts);
+    }
   }
 
-  const pings = [], steps = [];
-  let source = safe ? 'core' : 'matanyone';
+  const pings = [], steps = [], mattes = [];
+  // Commercial-safe: always the SAM 3.1 core. Otherwise a new run makes MatAnyone2 edges; an update exports what is
+  // active in MatteDesk (the user's choice there), and makes MatAnyone2 edges only when nothing current is active.
+  let source = safe ? 'core' : (update ? 'active' : 'matanyone');
   for (const name of names) {
     if (h.isCancelled()) throw new Error('Cancelled.');
     h.status('Computing "' + name + '"…');
@@ -311,27 +335,22 @@ async function shotSteps(client, info, objects, settings, hooks, opts) {
     if (!r.ok) return finish(false, r.error);
     if (r.result && r.result.mask12_error) h.log('"' + name + '": ' + explain(r.result.mask12_error));
   }
-  if (!safe) {
-    for (const name of names) {
-      if (h.isCancelled()) throw new Error('Cancelled.');
-      h.status('Soft edges for "' + name + '" (MatAnyone2)…');
-      const r = await followJob(client, () => client.finalize(name, { stage: 'matanyone' }), null, h, opts, pings);
-      steps.push({ object: name, stage: 'matanyone', ok: r.ok, error: r.error, seconds: r.seconds });
-      if (!r.ok) {
-        if (h.isCancelled()) return finish(false, r.error);
-        h.log('MatAnyone2 did not run (' + r.error + '). Keeping the SAM 3.1 core mattes.');
-        source = 'core';
-        break;
-      }
-    }
+  if (!safe && !update) {
+    if (!(await softEdges())) source = 'core';
   }
 
+  const exportBody = src => ({ objects: names, source: src, scope: shot.range.whole ? 'all' : 'work_area', format: 'png', multichannel: false });
   h.status('Exporting the mattes…');
-  const exp = await followJob(client, () => client.exportMattes({ objects: names, source, scope: shot.range.whole ? 'all' : 'work_area', format: 'png', multichannel: false }), null, h, opts, pings);
-  steps.push({ stage: 'export', ok: exp.ok, error: exp.error, seconds: exp.seconds });
+  let exp = await followJob(client, () => client.exportMattes(exportBody(source)), null, h, opts, pings);
+  steps.push({ stage: 'export', source, ok: exp.ok, error: exp.error, seconds: exp.seconds });
+  if (!exp.ok && source === 'active' && !h.isCancelled()) {
+    h.log('Nothing current is active in MatteDesk (' + exp.error + '). Making MatAnyone2 edges again.');
+    source = (await softEdges()) ? 'matanyone' : 'core';
+    exp = await followJob(client, () => client.exportMattes(exportBody(source)), null, h, opts, pings);
+    steps.push({ stage: 'export', source, ok: exp.ok, error: exp.error, seconds: exp.seconds });
+  }
   if (!exp.ok) return finish(false, exp.error);
   const entries = (((exp.result || {}).outputs || {}).objects) || [];
-  const mattes = [];
   for (const name of names) {
     const e = entries.find(x => x.name === name);
     if (!e || !e.matte) return finish(false, 'MatteDesk wrote no matte for "' + name + '".');
@@ -339,14 +358,30 @@ async function shotSteps(client, info, objects, settings, hooks, opts) {
   }
   return finish(true, null);
 
+  // MatAnyone2 on every object; false (and a log line) when it can't run, e.g. not installed.
+  async function softEdges() {
+    for (const name of names) {
+      if (h.isCancelled()) throw new Error('Cancelled.');
+      h.status('Soft edges for "' + name + '" (MatAnyone2)…');
+      const r = await followJob(client, () => client.finalize(name, { stage: 'matanyone' }), null, h, opts, pings);
+      steps.push({ object: name, stage: 'matanyone', ok: r.ok, error: r.error, seconds: r.seconds });
+      if (!r.ok) {
+        if (h.isCancelled()) throw new Error(r.error || 'Cancelled.');
+        h.log('MatAnyone2 did not run (' + r.error + '). Keeping the SAM 3.1 core mattes.');
+        return false;
+      }
+    }
+    return true;
+  }
+
   function finish(ok, error) {
-    const m = MODELS[source];
+    const m = source === 'active' ? modelsOfEdges(mattes.map(x => x.edgeMode)) : MODELS[source];
     return {
       ok, error, steps,
       seconds: Math.round(steps.reduce((a, s) => a + (s.seconds || 0), 0) * 10) / 10,
       workDir: shot.workDir, shot: shot.shot, mattedesk: shot.version,
       range: shot.range, firstFrame: shot.first, keyFrame,
-      commercialSafe: safe, source, label: m.label, models: m.models, commercialOk: m.commercialOk,
+      commercialSafe: safe, update, source, label: m.label, models: m.models, commercialOk: m.commercialOk,
       mattes: ok ? mattes : [],
       hostPing: pingSummary(pings)
     };
@@ -372,6 +407,30 @@ async function runCompute(client, info, object, hooks, opts) {
   }
 }
 
+// AE masks on the plate layer as the key of an object on one frame (from md2ae_maskKeys in host.jsx).
+// masks: [{ name, mode: 'add' | 'remove', points: [[x, y], ...] }] in plate pixels, applied in layer order.
+// frameIndex: source frame (0 = the movie's first frame) of the comp's current time.
+async function keyFromMasks(client, shot, object, maskData, hooks) {
+  const h = hooksOf(hooks);
+  const name = safeName(object.name, 'object');
+  const polys = (maskData.masks || []).filter(m => (m.points || []).length >= 3)
+    .map(m => ({ mode: m.mode === 'remove' ? 'remove' : 'add', p: m.points }));
+  if (!polys.some(p => p.mode === 'add')) throw new Error('No usable mask on the plate layer: draw a closed mask around the object (Add, or None mode).');
+  const frame = shot.first + maskData.frameIndex;
+  if (frame < shot.range.first || frame > shot.range.last) {
+    throw new Error('The current time is outside the layer\'s in and out points (frame ' + frame + ', range ' + shot.range.first + '-' + shot.range.last + '). Move the time indicator onto the plate.');
+  }
+  const prompt = String(object.prompt || '').trim();
+  const objs = (await client.objects()).objects || [];
+  if (!objs.some(x => x.name === name)) {
+    await client.createObject(name, prompt ? [prompt] : []);
+    h.log('Object "' + name + '" created.');
+  }
+  await client.saveKey(name, frame, { source: 'empty', polygons: polys });
+  h.log('"' + name + '" keyed from ' + polys.length + ' AE mask(s) on frame ' + frame + '.');
+  return { name, frame };
+}
+
 // What md2ae_buildMattes (host.jsx) gets, as an object literal: ExtendScript has no JSON.parse, so the panel calls
 // 'md2ae_buildMattes(' + JSON.stringify(args) + ')' and JSON is valid ExtendScript.
 function mattesArgs(info, res) {
@@ -386,7 +445,7 @@ function mattesArgs(info, res) {
 }
 
 module.exports = {
-  prepareShot, keyObject, english,
+  prepareShot, keyObject, keyFromMasks, modelsOfEdges, english,
   mattesArgs,
   sequencePattern, safeName, shotName, workDirFor, colorspaceFor, workRange, clampPoints, frameFile,
   pickJob, runningJob, maxJobId, startStallMeter, explain, runCompute, runShot, MODELS

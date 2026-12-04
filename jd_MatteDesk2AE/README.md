@@ -8,8 +8,11 @@ for AI matting and brings the mattes back, while After Effects stays usable.
 MatteDesk computes each object in the background with progress and a thumbnail, and the mattes come back as a
 `<shot>_MATTES` precomp just above the plate: one layer per object, the precomp layer switched off so the comp
 looks the same until you use a matte (for example as a track matte). A second run reuses the precomp. Only the
-frames between the layer's in and out points are computed. The refine loop, Cryptomatte and the "not the original
-plate" prerender come in later steps.
+frames between the layer's in and out points are computed. Step 2 (refine loop): **Open in MatteDesk** shows the shot in MatteDesk to fix keys and edges there; **Update
+mattes** recomputes only what changed and swaps the new mattes into the same `<shot>_MATTES` precomp, so track
+mattes keep working. **Key from AE masks** uses the closed masks drawn on the plate layer, at the current time, as
+the selected object's key (Add or None masks add, Subtract masks remove; Mask Mode None leaves the comp as it is).
+Cryptomatte and the "not the original plate" prerender come in later steps.
 
 ## How it works
 
