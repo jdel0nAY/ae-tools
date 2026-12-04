@@ -64,30 +64,93 @@ test('modelsOfEdges', () => {
 
 const SHOT = { first: 1, range: { first: 1, last: 233 } };
 
-test('keyFromMasks: AE masks become a polygon key on the current frame', () =>
+const inside = (q, b) => q[0] > b[0] && q[0] < b[2] && q[1] > b[1] && q[1] < b[3];
+
+test('maskPoints: a loose rectangle gives include clicks deep inside and exclude clicks just outside', () => {
+  const r = flow.maskPoints([{ mode: 'add', points: [[400, 200], [800, 200], [800, 500], [400, 500]] }], 1280, 720);
+  assert.ok(r.positive.length >= 1 && r.positive.length <= 4);
+  r.positive.forEach(q => assert.ok(inside(q, [440, 230, 760, 470]), 'deep inside: ' + q));
+  assert.strictEqual(r.negative.length, 4);
+  r.negative.forEach(q => assert.ok(!inside(q, [400, 200, 800, 500]), 'outside: ' + q));
+});
+
+test('maskPoints: a Subtract mask gets an exclude click inside it; no include click lands in it', () => {
+  const hole = [[550, 300], [650, 300], [650, 400], [550, 400]];
+  const r = flow.maskPoints([{ mode: 'add', points: [[400, 200], [800, 200], [800, 500], [400, 500]] }, { mode: 'remove', points: hole }], 1280, 720);
+  assert.ok(r.negative.some(q => inside(q, [550, 300, 650, 400])));
+  r.positive.forEach(q => assert.ok(!inside(q, [550, 300, 650, 400])));
+  assert.ok(r.positive.length >= 1);
+});
+
+test('maskPoints: exclude clicks off the frame are dropped; no Add mask = no clicks', () => {
+  const r = flow.maskPoints([{ mode: 'add', points: [[0, 0], [1279, 0], [1279, 719], [0, 719]] }], 1280, 720);
+  assert.strictEqual(r.negative.length, 0);
+  assert.ok(r.positive.length >= 1);
+  assert.deepStrictEqual(flow.maskPoints([{ mode: 'remove', points: [[0, 0], [9, 0], [9, 9]] }], 1280, 720), { positive: [], negative: [] });
+});
+
+test('keyFromMasks: AE masks become SAM 3.1 clicks on the current frame, never a literal mask key', () =>
   withMock({}, async (m, client) => {
-    const r = await flow.keyFromMasks(client, SHOT, { name: 'soldier', prompt: 'soldier' }, {
-      frameIndex: 10,
-      masks: [{ name: 'Mask 1', mode: 'add', points: [[0, 0], [100, 0], [100, 100]] },
-        { name: 'Mask 2', mode: 'remove', points: [[10, 10], [20, 10], [20, 20]] },
-        { name: 'open', mode: 'add', points: [[1, 1], [2, 2]] }]
-    });
-    assert.deepStrictEqual(r, { name: 'soldier', frame: 11 });
-    const k = reqs(m, 'POST', /\/keys\/11$/);
-    assert.strictEqual(k.length, 1);
-    assert.deepStrictEqual(k[0].body, { source: 'empty', polygons: [
-      { mode: 'add', p: [[0, 0], [100, 0], [100, 100]] }, { mode: 'remove', p: [[10, 10], [20, 10], [20, 20]] }] });
-    assert.deepStrictEqual(m.st.objects, [{ name: 'soldier', prompts: ['soldier'] }]);
+    const k = await flow.keyFromMasks(client, SHOT, { name: 'car', prompt: 'car' }, {
+      frameIndex: 0, masks: [{ mode: 'add', points: [[400, 200], [800, 200], [800, 500], [400, 500]] }] }, {}, { width: 1280, height: 720 });
+    assert.strictEqual(k.frame, 1);
+    assert.strictEqual(reqs(m, 'POST', /\/keys\//).length, 0);
+    const p = reqs(m, 'POST', /\/points\/1$/);
+    assert.strictEqual(p.length, 1);
+    assert.deepStrictEqual(p[0].body.positive, k.positive);
+    assert.strictEqual(p[0].body.prompt, 'car');
+    assert.strictEqual(k.sentKey, flow.keySig('car', k.positive, k.negative, 1));
   }));
 
 test('keyFromMasks refuses no add mask, and a time outside the range', () =>
   withMock({}, async (m, client) => {
-    await assert.rejects(flow.keyFromMasks(client, SHOT, { name: 's' }, { frameIndex: 0, masks: [{ mode: 'remove', points: [[0, 0], [1, 0], [1, 1]] }] }),
+    const size = { width: 1280, height: 720 };
+    await assert.rejects(flow.keyFromMasks(client, SHOT, { name: 's' }, { frameIndex: 0, masks: [{ mode: 'remove', points: [[0, 0], [100, 0], [100, 100]] }] }, {}, size),
       /No usable mask/);
-    await assert.rejects(flow.keyFromMasks(client, SHOT, { name: 's' }, { frameIndex: 240, masks: [{ mode: 'add', points: [[0, 0], [1, 0], [1, 1]] }] }),
+    await assert.rejects(flow.keyFromMasks(client, SHOT, { name: 's' }, { frameIndex: 240, masks: [{ mode: 'add', points: [[0, 0], [100, 0], [100, 100]] }] }, {}, size),
       /outside the layer's in and out points \(frame 241, range 1-233\)/);
-    assert.strictEqual(reqs(m, 'POST', /\/keys\//).length, 0);
+    assert.strictEqual(reqs(m, 'POST', /\/points\//).length, 0);
   }));
+
+test('Compute does not re-key an object whose clicks and prompt are unchanged', () =>
+  withMock({ frames: 4, frameMs: 2 }, async (m, client) => {
+    const info = Object.assign({}, INFO, { frames: 4, outPoint: 4 / 24 });
+    const o = { name: 'soldier', prompt: 'soldier', positive: [[5, 5]], negative: [] };
+    const first = await flow.runShot(client, info, [o], { commercialSafe: true }, {}, { pollMs: 10 });
+    assert.strictEqual(first.ok, true, first.error);
+    assert.strictEqual(first.sentKeys[0], flow.keySig('soldier', [[5, 5]], [], 1001));
+    const again = Object.assign({}, o, { sentKey: first.sentKeys[0] });
+    await flow.runShot(client, info, [again], { commercialSafe: true }, {}, { pollMs: 10 });
+    assert.strictEqual(reqs(m, 'POST', /\/points\//).length, 1);
+    const moved = Object.assign({}, again, { positive: [[6, 5]] });
+    await flow.runShot(client, info, [moved], { commercialSafe: true }, {}, { pollMs: 10 });
+    assert.strictEqual(reqs(m, 'POST', /\/points\//).length, 2);
+  }));
+
+test('An object whose core is current in MatteDesk is not computed again', () =>
+  withMock({ frames: 4, frameMs: 2, coreDone: ['soldier'] }, async (m, client) => {
+    m.st.objects.push({ name: 'soldier', prompts: [] }, { name: 'car', prompts: [] });
+    const res = await flow.runShot(client, Object.assign({}, INFO, { frames: 4, outPoint: 4 / 24 }), [{ name: 'soldier' }, { name: 'car' }],
+      { update: true, commercialSafe: true }, {}, { pollMs: 10 });
+    assert.strictEqual(res.ok, true, res.error);
+    assert.deepStrictEqual(reqs(m, 'POST', /compute_all$/).map(r => r.path), ['/api/object/car/compute_all']);
+    assert.strictEqual(res.steps[0].skipped, 'up to date');
+  }));
+
+test('MatteDesk dying mid compute ends the run with a plain message instead of waiting forever', () =>
+  withMock({ frames: 50, frameMs: 5, dieOnCompute: true }, async (m, client) => {
+    m.st.objects.push({ name: 'car', prompts: [] });
+    const res = await flow.runShot(client, Object.assign({}, INFO, { frames: 50, outPoint: 50 / 24 }), [{ name: 'car' }],
+      { update: true, commercialSafe: true }, {}, { pollMs: 10 });
+    assert.strictEqual(res.ok, false);
+    assert.match(res.error, /MatteDesk stopped answering/);
+  }));
+
+test('explain: out of memory and a dead server', () => {
+  assert.match(flow.explain('Unable to allocate 17.7 MiB for an array with shape (804, 1920, 3) and data type float32'), /^Windows ran out of memory/);
+  assert.match(flow.explain('CUDA out of memory. Tried to allocate 2.00 GiB'), /^The graphics card ran out of memory/);
+  assert.match(flow.explain('connect ECONNREFUSED 127.0.0.1:8765'), /^MatteDesk stopped answering/);
+});
 
 test('Compute skips re-keying an object keyed from AE masks (no prompt, no clicks)', () =>
   withMock({ frames: 4, frameMs: 2 }, async (m, client) => {

@@ -88,6 +88,12 @@ function startStallMeter(everyMs) {
 
 // MatteDesk answers in Polish. Known messages get an English line first; the original stays in brackets.
 const KNOWN_ERRORS = [
+  [/ECONNREFUSED|ECONNRESET|socket hang up/i, () => 'MatteDesk stopped answering: it is not running any more (it may have crashed). ' +
+    'Start MatteDesk again, then press Update mattes; the keys and finished steps are kept on disk.'],
+  [/CUDA out of memory|OutOfMemoryError/i, () => 'The graphics card ran out of memory. Close other GPU apps (renders, ComfyUI jobs), then try again.'],
+  [/MemoryError|Unable to allocate|out of memory|Brak pami[ęe]ci/i, () => 'Windows ran out of memory (RAM plus page file) while MatteDesk was ' +
+    'computing. Free some: purge After Effects\' RAM cache (Edit > Purge > All Memory & Disk Cache) or close other apps, then ' +
+    'press Update mattes. If MatteDesk stopped, start it again first.'],
   [/ComfyUI nie odpowiada/i, () => 'ComfyUI is not answering. MatteDesk starts it on demand; it may still be booting.'],
   [/brakuje w[ęe]z[łl]a\s+(Plate[A-Za-z0-9_]+)/i, m => 'ComfyUI has no ' + m[1] + ' node: MatteDesk\'s own node pack ' +
     'ComfyUI-PlateMatte is not in the ComfyUI it uses. MatteDesk needs it for EXR and 10-bit plates (ProRes, DPX); it ships ' +
@@ -198,9 +204,14 @@ async function keyObject(client, object, frame, size, hooks, opts) {
   if (!prompt && !pos.length) throw new Error('"' + name + '" needs a prompt or an include click.');
 
   const objs = (await client.objects()).objects || [];
+  const sig = keySig(prompt, pos, neg, frame);
   if (!objs.some(x => x.name === name)) {
     await client.createObject(name, prompt ? [prompt] : []);
     h.log('Object "' + name + '" created.');
+  } else if (object.sentKey === sig) {
+    // same clicks and prompt as the key MatteDesk has: saving it again would only mark the matte stale
+    h.log('"' + name + '" keeps its key on frame ' + frame + ' (clicks and prompt unchanged).');
+    return name;
   }
   if (pos.length || neg.length) {
     h.status('Keying "' + name + '" from ' + pos.length + ' include / ' + neg.length + ' exclude click(s) on frame ' + frame + '…');
@@ -216,7 +227,23 @@ async function keyObject(client, object, frame, size, hooks, opts) {
     await client.choose(name, frame, 0);
     h.log(n + ' candidate(s) for "' + prompt + '"; the first one is the key on frame ' + frame + '.');
   }
+  object.sentKey = sig;
   return name;
+}
+
+// What a key was made from; equal signatures = the same key, no need to send it again.
+function keySig(prompt, pos, neg, frame) {
+  return JSON.stringify([String(prompt || '').trim(), pos || [], neg || [], frame]);
+}
+
+// Is the object's SAM 3.1 core current for the work area? Then compute_all would only redo the stabilisation of
+// every frame (minutes) for the same result. Unknown (old MatteDesk, error) = not current.
+async function coreIsCurrent(client, name) {
+  if (!client.stages) return false;
+  try {
+    const st = ((await client.stages(name)).stages || []).find(s => s.id === 'core');
+    return !!st && st.state === 'done';
+  } catch (e) { return false; }
 }
 
 // Fire a long job (the request stays open until it ends), follow it through /api/jobs, ping AE meanwhile.
@@ -226,24 +253,28 @@ async function followJob(client, start, kind, hooks, opts, pings) {
   let settled = null;
   const t0 = Date.now();
   start().then(r => { settled = { ok: true, r }; }, e => { settled = { ok: false, e }; });
-  let job = null, lastSeq = null, cancelSent = false;
+  let job = null, lastSeq = null, cancelSent = false, pollFails = 0;
   while (true) {
     await sleep(o.pollMs);
     if (h.isCancelled() && !cancelSent) { cancelSent = true; await client.cancel().catch(() => {}); h.log('Cancel sent.'); }
     try {
       const j = pickJob(await client.jobs(), before, kind);
+      pollFails = 0;
       if (j) { job = j; h.progress(j); }
       if (j && j.thumb && j.thumb.seq !== lastSeq) {
         lastSeq = j.thumb.seq;
         const uri = await client.thumb(j.id).catch(() => null);
         if (uri) h.thumb(uri);
       }
-    } catch (e) { h.log('Progress read failed: ' + e.message); }
+    } catch (e) {
+      if (++pollFails <= 2) h.log('Progress read failed: ' + e.message);
+    }
     if (h.pingHost) {
       const p0 = Date.now();
       try { await h.pingHost(); pings.push(Date.now() - p0); } catch (e) { pings.push(-1); }
     }
-    if (settled && (!job || job.state !== 'running')) break;
+    // a server that died leaves its last job "running" forever: stop once the request failed and polls fail too
+    if (settled && (!job || job.state !== 'running' || pollFails >= 2)) break;
   }
   const ok = settled.ok && (!job || job.state === 'done');
   return {
@@ -329,6 +360,11 @@ async function shotSteps(client, info, objects, settings, hooks, opts) {
   let source = safe ? 'core' : (update ? 'active' : 'matanyone');
   for (const name of names) {
     if (h.isCancelled()) throw new Error('Cancelled.');
+    if (await coreIsCurrent(client, name)) {
+      h.log('"' + name + '" is up to date in MatteDesk; nothing to compute.');
+      steps.push({ object: name, stage: 'core', ok: true, skipped: 'up to date', seconds: 0 });
+      continue;
+    }
     h.status('Computing "' + name + '"…');
     const r = await followJob(client, () => client.computeAll(name), 'compute_all', h, opts, pings);
     steps.push({ object: name, stage: 'core', ok: r.ok, error: r.error, seconds: r.seconds, job: r.job && { id: r.job.id, done: r.job.done, total: r.job.total, state: r.job.state } });
@@ -383,6 +419,7 @@ async function shotSteps(client, info, objects, settings, hooks, opts) {
       range: shot.range, firstFrame: shot.first, keyFrame,
       commercialSafe: safe, update, source, label: m.label, models: m.models, commercialOk: m.commercialOk,
       mattes: ok ? mattes : [],
+      sentKeys: list.map(o => o.sentKey || null),
       hostPing: pingSummary(pings)
     };
   }
@@ -407,15 +444,84 @@ async function runCompute(client, info, object, hooks, opts) {
   }
 }
 
-// AE masks on the plate layer as the key of an object on one frame (from md2ae_maskKeys in host.jsx).
-// masks: [{ name, mode: 'add' | 'remove', points: [[x, y], ...] }] in plate pixels, applied in layer order.
-// frameIndex: source frame (0 = the movie's first frame) of the comp's current time.
-async function keyFromMasks(client, shot, object, maskData, hooks) {
+// AE masks on the plate layer turned into SAM 3.1 clicks on one frame (from md2ae_maskKeys in host.jsx), so SAM draws
+// the real outline: a loose rectangle around a car gives the car, not a rectangle (MT step 2, 12-04).
+// masks: [{ name, mode: 'add' | 'remove', points: [[x, y], ...] }] in plate pixels.
+// Include clicks: up to 4 points deep inside the Add masks (and outside every Subtract mask), spread apart.
+// Exclude clicks: the deepest point of each Subtract mask, and one just outside each side of the Add masks' box.
+function insidePoly(x, y, p) {
+  let c = false;
+  for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
+    if ((p[i][1] > y) !== (p[j][1] > y) && x < (p[j][0] - p[i][0]) * (y - p[i][1]) / (p[j][1] - p[i][1]) + p[i][0]) c = !c;
+  }
+  return c;
+}
+function edgeDist(x, y, p) {
+  let d = Infinity;
+  for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
+    const ax = p[j][0], ay = p[j][1], dx = p[i][0] - ax, dy = p[i][1] - ay;
+    const L = dx * dx + dy * dy;
+    const t = L ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / L)) : 0;
+    d = Math.min(d, Math.hypot(x - ax - t * dx, y - ay - t * dy));
+  }
+  return d;
+}
+function bboxOf(polys) {
+  const xs = [], ys = [];
+  polys.forEach(p => p.forEach(q => { xs.push(q[0]); ys.push(q[1]); }));
+  return [Math.min.apply(null, xs), Math.min.apply(null, ys), Math.max.apply(null, xs), Math.max.apply(null, ys)];
+}
+function gridIn(b, n) {
+  const out = [];
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) out.push([b[0] + (b[2] - b[0]) * (i + 0.5) / n, b[1] + (b[3] - b[1]) * (j + 0.5) / n]);
+  return out;
+}
+function maskPoints(masks, width, height) {
+  const ok = (masks || []).filter(m => (m.points || []).length >= 3);
+  const adds = ok.filter(m => m.mode !== 'remove').map(m => m.points);
+  const removes = ok.filter(m => m.mode === 'remove').map(m => m.points);
+  if (!adds.length) return { positive: [], negative: [] };
+  const all = adds.concat(removes);
+  const inObj = (x, y) => adds.some(p => insidePoly(x, y, p)) && !removes.some(p => insidePoly(x, y, p));
+  const depth = (x, y) => Math.min.apply(null, all.map(p => edgeDist(x, y, p)));
+  const box = bboxOf(adds);
+  const cand = gridIn(box, 24).filter(q => inObj(q[0], q[1])).map(q => ({ q, d: depth(q[0], q[1]) }));
+  const positive = [];
+  if (cand.length) {
+    const maxD = Math.max.apply(null, cand.map(c => c.d));
+    const deep = cand.filter(c => c.d >= 0.5 * maxD);
+    let pick = deep.reduce((a, c) => (c.d > a.d ? c : a));
+    positive.push(pick.q);
+    while (positive.length < 4) {
+      let best = null, bestD = 0;
+      deep.forEach(c => {
+        const m = Math.min.apply(null, positive.map(p => Math.hypot(p[0] - c.q[0], p[1] - c.q[1])));
+        if (m > bestD) { bestD = m; best = c; }
+      });
+      if (!best || bestD < 0.5 * maxD) break;
+      positive.push(best.q);
+    }
+  }
+  const negative = [];
+  removes.forEach(p => {
+    const c = gridIn(bboxOf([p]), 16).filter(q => insidePoly(q[0], q[1], p));
+    if (c.length) negative.push(c.reduce((a, q) => (edgeDist(q[0], q[1], p) > edgeDist(a[0], a[1], p) ? q : a)));
+  });
+  const m = Math.max(8, 0.06 * Math.max(box[2] - box[0], box[3] - box[1]));
+  const cx = (box[0] + box[2]) / 2, cy = (box[1] + box[3]) / 2;
+  [[box[0] - m, cy], [box[2] + m, cy], [cx, box[1] - m], [cx, box[3] + m]].forEach(q => {
+    if (q[0] >= 0 && q[0] < width && q[1] >= 0 && q[1] < height && !adds.some(p => insidePoly(q[0], q[1], p))) negative.push(q);
+  });
+  return { positive: clampPoints(positive, width, height), negative: clampPoints(negative, width, height) };
+}
+
+// frameIndex: source frame (0 = the movie's first frame) of the comp's current time. On the first frame of the range
+// the clicks also become the object's clicks in the panel (returned), so they show on the plate and can be edited.
+async function keyFromMasks(client, shot, object, maskData, hooks, size) {
   const h = hooksOf(hooks);
   const name = safeName(object.name, 'object');
-  const polys = (maskData.masks || []).filter(m => (m.points || []).length >= 3)
-    .map(m => ({ mode: m.mode === 'remove' ? 'remove' : 'add', p: m.points }));
-  if (!polys.some(p => p.mode === 'add')) throw new Error('No usable mask on the plate layer: draw a closed mask around the object (Add, or None mode).');
+  const pts = maskPoints(maskData.masks, size.width, size.height);
+  if (!pts.positive.length) throw new Error('No usable mask on the plate layer: draw a closed mask around the object (Add, or None mode).');
   const frame = shot.first + maskData.frameIndex;
   if (frame < shot.range.first || frame > shot.range.last) {
     throw new Error('The current time is outside the layer\'s in and out points (frame ' + frame + ', range ' + shot.range.first + '-' + shot.range.last + '). Move the time indicator onto the plate.');
@@ -426,9 +532,12 @@ async function keyFromMasks(client, shot, object, maskData, hooks) {
     await client.createObject(name, prompt ? [prompt] : []);
     h.log('Object "' + name + '" created.');
   }
-  await client.saveKey(name, frame, { source: 'empty', polygons: polys });
-  h.log('"' + name + '" keyed from ' + polys.length + ' AE mask(s) on frame ' + frame + '.');
-  return { name, frame };
+  h.status('Keying "' + name + '" from the AE masks on frame ' + frame + '…');
+  const r = await client.setPoints(name, frame, { positive: pts.positive, negative: pts.negative, prompt: prompt || null });
+  if (r.empty) throw new Error(explain(r.detail || ('SAM 3.1 found nothing inside the masks for "' + name + '".')));
+  h.log('"' + name + '" keyed on frame ' + frame + ' from ' + pts.positive.length + ' include / ' + pts.negative.length +
+    ' exclude click(s) taken from the AE masks.');
+  return { name, frame, positive: pts.positive, negative: pts.negative, sentKey: keySig(prompt, pts.positive, pts.negative, frame) };
 }
 
 // What md2ae_buildMattes (host.jsx) gets, as an object literal: ExtendScript has no JSON.parse, so the panel calls
@@ -445,7 +554,7 @@ function mattesArgs(info, res) {
 }
 
 module.exports = {
-  prepareShot, keyObject, keyFromMasks, modelsOfEdges, english,
+  prepareShot, keyObject, keyFromMasks, maskPoints, keySig, modelsOfEdges, english,
   mattesArgs,
   sequencePattern, safeName, shotName, workDirFor, colorspaceFor, workRange, clampPoints, frameFile,
   pickJob, runningJob, maxJobId, startStallMeter, explain, runCompute, runShot, MODELS

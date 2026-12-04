@@ -80,6 +80,8 @@ function createClient(opts) {
     // Long job: the request stays open until MatteDesk finishes. No timeout; progress comes from jobs().
     computeAll: name => request('POST', '/api/object/' + enc(name) + '/compute_all', {}).then(json),
     cancel: () => request('POST', '/api/jobs/cancel', {}, 10000).then(json),
+    // Stage strip of an object: {stages: [{id: 'core'|'final'|…, state: 'done'|'stale'|'todo'|'locked'}], …}.
+    stages: name => request('GET', '/api/object/' + enc(name) + '/stages', undefined, 30000).then(json),
     // [first, last] MatteDesk frames, or null for the whole shot (the work area is kept in project.json).
     setWorkArea: range => request('PUT', '/api/project/work_area', { range: range || null }, 10000).then(json),
     // Include / exclude clicks (plate pixels) on one frame = that frame's key. 200 with empty:true = nothing found.

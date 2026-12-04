@@ -236,6 +236,7 @@
     busy = true; refreshButtons();
     var h = { log: log, status: function (s) { $('step').textContent = s; } };
     flow.keyObject(client, o, shot.range.first, { width: layerInfo.width, height: layerInfo.height }, h).then(function (name) {
+      saveObjects();
       return client.objectKeyMask(name, shot.range.first).then(function (mask) {
         return tintPlate(plateUri, mask);
       }).then(function (uri) {
@@ -309,7 +310,7 @@
     $('fill').style.width = '0%'; $('thumb').hidden = true; $('counts').textContent = '';
     var meter = flow.startStallMeter(250);
     var started = new Date();
-    var list = objects.map(function (o) { return { name: o.name, prompt: o.prompt, positive: o.positive.slice(), negative: o.negative.slice(), keyed: !!o.keyed }; });
+    var list = objects.map(function (o) { return { name: o.name, prompt: o.prompt, positive: o.positive.slice(), negative: o.negative.slice(), keyed: !!o.keyed, sentKey: o.sentKey || null }; });
     var hooks = {
       log: log,
       status: function (s) { $('step').textContent = s; },
@@ -319,8 +320,12 @@
       isCancelled: function () { return cancelled; }
     };
     var result = null, built = null;
-    flow.runShot(client, layerInfo, list, { commercialSafe: settings.commercialSafe, update: update }, hooks).then(function (res) {
+    memoryGuard().then(function () {
+      return flow.runShot(client, layerInfo, list, { commercialSafe: settings.commercialSafe, update: update }, hooks);
+    }).then(function (res) {
       result = res;
+      (res.sentKeys || []).forEach(function (k, i) { if (k && objects[i]) objects[i].sentKey = k; });
+      saveObjects();
       if (!res.ok) throw new Error(res.error || 'stopped');
       $('step').textContent = 'Bringing the mattes into After Effects…';
       return host('md2ae_buildMattes(' + JSON.stringify(flow.mattesArgs(layerInfo, res)) + ')').then(function (r) {
@@ -368,9 +373,11 @@
       var mk = JSON.parse(r);
       if (!mk.ok) throw new Error(mk.error);
       if (mk.skipped.length) log('Masks left out: ' + mk.skipped.join(', ') + '.');
-      return flow.keyFromMasks(client, shot, o, mk, h);
+      return flow.keyFromMasks(client, shot, o, mk, h, { width: layerInfo.width, height: layerInfo.height });
     }).then(function (k) {
-      o.keyed = true; saveObjects(); renderObjects();
+      o.keyed = true;
+      if (k.frame === shot.range.first) { o.positive = k.positive; o.negative = k.negative; o.sentKey = k.sentKey; drawDots(); }
+      saveObjects(); renderObjects();
       return client.frameImage(k.frame).then(function (still) {
         return client.objectKeyMask(k.name, k.frame).then(function (mask) { return tintPlate(still, mask); });
       }).then(function (uri) {
@@ -382,6 +389,32 @@
       log(flow.explain(e.message));
     }).then(function () { busy = false; refreshButtons(); });
   });
+
+  // Windows' free commit (RAM + page file). MT step 2 item 5: MatteDesk died with a MemoryError at 2.7 GB free while
+  // AE held 62 GB of RAM cache. Below 16 GB free, offer to purge AE's image caches (undo history is kept).
+  function freeCommitGB() {
+    return new Promise(function (resolve) {
+      try {
+        req('child_process').execFile('powershell', ['-NoProfile', '-NonInteractive', '-Command',
+          '(Get-CimInstance Win32_OperatingSystem).FreeVirtualMemory'], { windowsHide: true, timeout: 15000 }, function (err, out) {
+          var kb = parseFloat(String(out || '').trim());
+          resolve(err || !(kb > 0) ? null : kb / 1048576);
+        });
+      } catch (e) { resolve(null); }
+    });
+  }
+  function memoryGuard() {
+    return freeCommitGB().then(function (gb) {
+      if (gb == null || gb >= 16) return;
+      var msg = 'Windows has only ' + gb.toFixed(1) + ' GB of memory left (RAM + page file). MatteDesk can run out and stop. ' +
+        'Purge the After Effects image caches first? (Undo history is kept.)';
+      log(msg);
+      if (!window.confirm(msg)) return;
+      return host('md2ae_purgeImageCaches()').then(function () {
+        return freeCommitGB().then(function (after) { log('AE image caches purged' + (after != null ? '; ' + after.toFixed(1) + ' GB free now.' : '.')); });
+      });
+    });
+  }
 
   // Run report for MASTER TESTER: what ran, which models, how responsive AE stayed.
   function writeReport(res, built, stall, list, started) {

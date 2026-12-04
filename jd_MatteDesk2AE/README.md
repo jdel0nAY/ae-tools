@@ -10,8 +10,12 @@ MatteDesk computes each object in the background with progress and a thumbnail, 
 looks the same until you use a matte (for example as a track matte). A second run reuses the precomp. Only the
 frames between the layer's in and out points are computed. Step 2 (refine loop): **Open in MatteDesk** shows the shot in MatteDesk to fix keys and edges there; **Update
 mattes** recomputes only what changed and swaps the new mattes into the same `<shot>_MATTES` precomp, so track
-mattes keep working. **Key from AE masks** uses the closed masks drawn on the plate layer, at the current time, as
-the selected object's key (Add or None masks add, Subtract masks remove; Mask Mode None leaves the comp as it is).
+mattes keep working; objects that are already current in MatteDesk are not computed again, and an object whose
+clicks and prompt did not change keeps its key. **Key from AE masks** turns the closed masks drawn on the plate layer,
+at the current time, into SAM 3.1 clicks for the selected object (include clicks deep inside Add or None masks,
+exclude clicks inside Subtract masks and just outside the masks), so SAM draws the real outline; a rough shape
+around the object is enough. On the first frame the clicks show on the plate and can be edited. Before a run the
+panel checks Windows' free memory and offers to purge After Effects' image caches when it is low.
 Cryptomatte and the "not the original plate" prerender come in later steps.
 
 ## How it works

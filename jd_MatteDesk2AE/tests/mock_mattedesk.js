@@ -10,8 +10,9 @@ function start(opts) {
   // detectErrors: details answered (409) by the first detect calls, e.g. 'ComfyUI nie odpowiada (127.0.0.1:8000)'.
   // pointsEmpty: the points route answers 200 + empty:true (MatteDesk's "nothing found at these clicks").
   // finalizeError: detail of a 409 from finalize (e.g. a missing MatAnyone2 node). firstFrame: MatteDesk's first frame.
+  // coreDone: objects whose stage strip says the core is current. dieOnCompute: the server dies mid compute_all (MemoryError).
   const o = Object.assign({ frames: 20, frameMs: 40, busy: false, detectNone: false, detectErrors: [], pointsEmpty: false,
-    finalizeError: null, activeStale: false, activeEdge: null, firstFrame: 1001, width: 1280, height: 720 }, opts || {});
+    finalizeError: null, activeStale: false, activeEdge: null, firstFrame: 1001, width: 1280, height: 720, coreDone: [], dieOnCompute: false }, opts || {});
   const detectErrors = o.detectErrors.slice();
   const st = { jobs: [], nextId: 1, objects: [], requests: [], cancel: false, opened: null, workArea: null, keys: {} };
   if (o.busy) st.jobs.push({ id: st.nextId++, kind: 'run', label: 'Someone else', state: 'running', step: '', done: 0, total: 0, started: Date.now() / 1000 });
@@ -32,6 +33,7 @@ function start(opts) {
     req.on('end', () => {
       const url = new URL(req.url, 'http://x');
       const body = raw ? JSON.parse(raw) : null;
+      if (st.dead) return req.socket.destroy();
       st.requests.push({ method: req.method, path: url.pathname, body });
       const p = url.pathname;
       let m;
@@ -85,6 +87,10 @@ function start(opts) {
           version: body.source === 'core' ? 'core' : 'v001', edge_mode: body.source === 'core' ? 'core' : (body.source === 'active' ? (o.activeEdge || 'matanyone') : 'matanyone') }));
         return send(res, 200, { success: true, outputs: { objects: objs }, source: body.source, scope: body.scope });
       }
+      if ((m = p.match(/^\/api\/object\/([^/]+)\/stages$/))) {
+        const done = o.coreDone.indexOf(decodeURIComponent(m[1])) >= 0;
+        return send(res, 200, { object: decodeURIComponent(m[1]), stages: [{ id: 'core', state: done ? 'done' : 'stale' }, { id: 'final', state: 'todo' }] });
+      }
       if (req.method === 'GET' && p === '/api/objects') return send(res, 200, { objects: st.objects, groups: [] });
       if (req.method === 'POST' && p === '/api/object') {
         if (st.objects.some(x => x.name === body.name)) return send(res, 400, { detail: 'Obiekt istnieje' });
@@ -106,6 +112,7 @@ function start(opts) {
             return send(res, 409, { detail: j.label + ': przerwane przez użytkownika' });
           }
           j.done++; j.thumb = { frame: 1000 + j.done, seq: j.done };
+          if (o.dieOnCompute && j.done >= 2) { clearInterval(t); st.dead = true; return req.socket.destroy(); }
           if (j.done >= j.total) {
             clearInterval(t); j.state = 'done'; j.ended = Date.now() / 1000;
             send(res, 200, { success: true, mask12_error: null, frames: [1, j.total] });

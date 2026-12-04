@@ -38,6 +38,11 @@ function md2ae_err(msg) { return md2ae_json({ ok: false, error: msg }); }
 // Tiny round trip the panel times while a job runs: a slow answer means AE's main thread is busy.
 function md2ae_ping() { return '1'; }
 
+// Frees AE's RAM cache of rendered frames before a long MatteDesk run (undo history stays).
+function md2ae_purgeImageCaches() {
+    try { app.purge(PurgeTarget.IMAGE_CACHES); return '1'; } catch (e) { return '0'; }
+}
+
 function md2ae_near(a, b) { return Math.abs(a - b) < 0.01; }
 
 // Info about the one selected layer: what MatteDesk needs (file, fps, size, frames) plus the
