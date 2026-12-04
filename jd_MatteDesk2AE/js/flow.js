@@ -100,6 +100,7 @@ const KNOWN_ERRORS = [
   [/nie znalaz[łl] obiektu przy tych punktach/i, () => 'SAM 3.1 found nothing at these clicks. Add an include click clearly on the object.'],
   [/nie znalaz[łl] obiektu z promptu/i, () => 'SAM 3.1 found nothing for this prompt. Change the prompt or add an include click.'],
   [/Brak wyniku ze [źz]r[óo]d[łl]a/i, () => 'MatteDesk has no finished matte to export for an object.'],
+  [/Brak klucza w tej klatce/i, () => 'MatteDesk has no key for this object on this frame.'],
   [/przerwane przez u[żz]ytkownika/i, () => 'Cancelled.'],
   [/Obiekt istnieje/i, () => 'That object already exists in the shot.'],
   [/zaj[ęe]ty|trwa inne zadanie/i, () => 'MatteDesk is busy with another job.']
@@ -112,6 +113,26 @@ function explain(msg) {
   }
   return s;
 }
+// MatteDesk's job labels and steps (progress line) in English. Phrases, longest first; anything unknown stays as it is.
+const PHRASES = [
+  [/Przelicz nieaktualne/g, 'Compute'], [/Przelicz finalnie/g, 'Final pass'], [/Przelicz zależne/g, 'Recompute dependents'],
+  [/Kadrowanie całego ujęcia/g, 'Cropping the whole shot'], [/Kadrowanie/g, 'Cropping'],
+  [/Rdzeń SAM 3\.1/g, 'SAM 3.1 core'], [/Rdzeń w przód/g, 'Core, forward'], [/Rdzeń wstecz/g, 'Core, backward'],
+  [/Stabilizacja rdzenia \(z dysku\)/g, 'Stabilising the core (from disk)'], [/Stabilizacja rdzenia/g, 'Stabilising the core'],
+  [/Zapisuję rdzeń/g, 'Saving the core'], [/Rdzeń/g, 'Core'], [/rdzeń/g, 'core'],
+  [/Maska 1\+2 \(wygładzony rdzeń\) na dysk/g, 'Mask 1+2 (smoothed core) to disk'], [/Zapis maski 1\+2/g, 'Saving mask 1+2'],
+  [/Maska 1\+2/g, 'Mask 1+2'], [/zapis klatek do Comfy/g, 'sending frames to ComfyUI'], [/w ComfyUI…/g, 'in ComfyUI…'],
+  [/\(etap 3\)/g, '(stage 3)'], [/\(krawędź\)/g, '(edge)'], [/Eksport mattów/g, 'Exporting mattes'], [/Eksport/g, 'Export'],
+  [/Punkty SAM 3\.1/g, 'SAM 3.1 clicks'], [/Wykryj/g, 'Detect'], [/Plate: dekodowanie \/ proxy/g, 'Plate: decoding / proxies'],
+  [/Śledzenie punktów pasa/g, 'Tracking edge points'], [/czekam, aż ComfyUI wstanie/g, 'waiting for ComfyUI to start'],
+  [/restart ComfyUI/g, 'restarting ComfyUI']
+];
+function english(s) {
+  let out = String(s || '');
+  for (const [re, en] of PHRASES) out = out.replace(re, en);
+  return out;
+}
+
 const isComfyDown = msg => /ComfyUI nie odpowiada/i.test(String(msg || ''));
 
 // A call that needs ComfyUI, retried while ComfyUI is still starting (MatteDesk launches it on the first job that needs it).
@@ -365,7 +386,7 @@ function mattesArgs(info, res) {
 }
 
 module.exports = {
-  prepareShot, keyObject,
+  prepareShot, keyObject, english,
   mattesArgs,
   sequencePattern, safeName, shotName, workDirFor, colorspaceFor, workRange, clampPoints, frameFile,
   pickJob, runningJob, maxJobId, startStallMeter, explain, runCompute, runShot, MODELS

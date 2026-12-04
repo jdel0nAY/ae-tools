@@ -90,6 +90,8 @@ function createClient(opts) {
     exportMattes: body => request('POST', '/api/export', body || {}).then(json),
     // Plate still (proxy JPEG) and an object's contour over it, as data URIs for the panel.
     frameImage: frame => request('GET', '/api/frame/' + enc(frame), undefined, 30000).then(dataUri),
+    objectKeyMask: (name, frame) =>
+      request('GET', '/api/object/' + enc(name) + '/frame/' + enc(frame) + '?view=key', undefined, 30000).then(dataUri),
     objectOverlay: (name, frame) =>
       request('GET', '/api/object/' + enc(name) + '/frame/' + enc(frame) + '?view=overlay', undefined, 30000).then(dataUri),
     // JPEG of the running job's last finished frame as a data URI, or null (204 = nothing yet).

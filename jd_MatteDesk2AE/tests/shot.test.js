@@ -157,3 +157,12 @@ test('explain: a missing Plate* node points at MatteDesk\'s ComfyUI-PlateMatte p
   assert.match(s, /^ComfyUI has no PlateLoadEXR node: MatteDesk's own node pack ComfyUI-PlateMatte/);
   assert.match(flow.explain('brakuje węzła SAM3_Detect'), /SAM 3\.1 in its core/);
 });
+
+test('english: MatteDesk progress labels and steps', () => {
+  assert.strictEqual(flow.english('Przelicz nieaktualne: soldier'), 'Compute: soldier');
+  assert.strictEqual(flow.english('Kadrowanie całego ujęcia F1→F257'), 'Cropping the whole shot F1→F257');
+  assert.strictEqual(flow.english('Rdzeń w przód F1→F233'), 'Core, forward F1→F233');
+  assert.strictEqual(flow.english('Stabilizacja rdzenia 5/5'), 'Stabilising the core 5/5');
+  assert.strictEqual(flow.english('SAM 3.1: zapis klatek do Comfy'), 'SAM 3.1: sending frames to ComfyUI');
+  assert.strictEqual(flow.english('Something new'), 'Something new');
+});

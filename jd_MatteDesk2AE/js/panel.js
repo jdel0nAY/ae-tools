@@ -199,15 +199,44 @@
     }).then(function () { busy = false; refreshButtons(); });
   }
 
+  // The plate still with the key mask (grey PNG from MatteDesk) laid over it in green, as a data URI.
+  function loadImg(src) {
+    return new Promise(function (resolve, reject) {
+      var im = new Image();
+      im.onload = function () { resolve(im); };
+      im.onerror = function () { reject(new Error('Could not read the picture MatteDesk sent.')); };
+      im.src = src;
+    });
+  }
+  function tintPlate(plate, mask) {
+    if (!plate || !mask) return Promise.resolve(null);
+    return Promise.all([loadImg(plate), loadImg(mask)]).then(function (ims) {
+      var w = ims[0].naturalWidth, h = ims[0].naturalHeight;
+      var c = document.createElement('canvas'); c.width = w; c.height = h;
+      var g = c.getContext('2d');
+      var mc = document.createElement('canvas'); mc.width = w; mc.height = h;
+      var mg = mc.getContext('2d');
+      mg.drawImage(ims[1], 0, 0, w, h);
+      var md = mg.getImageData(0, 0, w, h), px = md.data;
+      for (var i = 0; i < px.length; i += 4) { var a = px[i]; px[i] = 80; px[i + 1] = 255; px[i + 2] = 60; px[i + 3] = a * 0.55; }
+      mg.putImageData(md, 0, 0);
+      g.drawImage(ims[0], 0, 0, w, h);
+      g.drawImage(mc, 0, 0);
+      return c.toDataURL('image/jpeg', 0.9);
+    });
+  }
+
   // Key one object on the first frame (clicks or prompt) and show MatteDesk's outline of it.
   function checkObject(o) {
     if (!shot || busy) return;
     busy = true; refreshButtons();
     var h = { log: log, status: function (s) { $('step').textContent = s; } };
     flow.keyObject(client, o, shot.range.first, { width: layerInfo.width, height: layerInfo.height }, h).then(function (name) {
-      return client.objectOverlay(name, shot.range.first).then(function (uri) {
+      return client.objectKeyMask(name, shot.range.first).then(function (mask) {
+        return tintPlate(plateUri, mask);
+      }).then(function (uri) {
         if (uri) showPlate(uri);
-        $('step').textContent = 'Outline of "' + name + '" on frame ' + shot.range.first + '. Click the plate to go on adding points.';
+        $('step').textContent = 'Outline of "' + name + '" on frame ' + shot.range.first + '. Click the plate to change the points.';
       });
     }).catch(function (e) {
       $('step').textContent = flow.explain(e.message);
@@ -258,7 +287,7 @@
     var pct = job.total ? Math.round(100 * job.done / job.total) : 0;
     $('fill').style.width = pct + '%';
     document.querySelector('.bar').setAttribute('aria-valuenow', String(pct));
-    $('step').textContent = (job.label || '') + (job.step ? ' · ' + job.step : '');
+    $('step').textContent = flow.english((job.label || '') + (job.step ? ' · ' + job.step : ''));
     $('counts').textContent = (job.total ? job.done + ' / ' + job.total + ' ' + (job.unit || 'frames') + ' · ' : '') +
       Math.round(job.elapsed_s || 0) + ' s' + (job.gpu_wait ? ' · waiting for GPU: ' + job.gpu_wait : '');
   }
