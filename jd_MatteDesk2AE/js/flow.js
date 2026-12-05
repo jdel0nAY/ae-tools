@@ -105,6 +105,7 @@ const KNOWN_ERRORS = [
   [/Punkt poza kadrem/i, () => 'A click is outside the frame. Click on the picture.'],
   [/nie znalaz[łl] obiektu przy tych punktach/i, () => 'SAM 3.1 found nothing at these clicks. Add an include click clearly on the object.'],
   [/nie znalaz[łl] obiektu z promptu/i, () => 'SAM 3.1 found nothing for this prompt. Change the prompt or add an include click.'],
+  [/Najpierw .Przelicz finalnie/i, () => 'MatteDesk has no current final pass for an object (an export never takes the core or an out-of-date result).'],
   [/Brak wyniku ze [źz]r[óo]d[łl]a/i, () => 'MatteDesk has no finished matte to export for an object.'],
   [/Brak klucza w tej klatce/i, () => 'MatteDesk has no key for this object on this frame.'],
   [/przerwane przez u[żz]ytkownika/i, () => 'Cancelled.'],
@@ -131,7 +132,11 @@ const PHRASES = [
   [/\(etap 3\)/g, '(stage 3)'], [/\(krawędź\)/g, '(edge)'], [/Eksport mattów/g, 'Exporting mattes'], [/Eksport/g, 'Export'],
   [/Punkty SAM 3\.1/g, 'SAM 3.1 clicks'], [/Wykryj/g, 'Detect'], [/Plate: dekodowanie \/ proxy/g, 'Plate: decoding / proxies'],
   [/Śledzenie punktów pasa/g, 'Tracking edge points'], [/czekam, aż ComfyUI wstanie/g, 'waiting for ComfyUI to start'],
-  [/restart ComfyUI/g, 'restarting ComfyUI']
+  [/restart ComfyUI/g, 'restarting ComfyUI'],
+  // after the ones above ("Rdzeń w przód" first)
+  [/Propagacja rdzenia/g, 'Core tracking'], [/przedział/g, 'interval'], [/\(kl\. /g, '(frames '], [/w przód/g, 'forward'],
+  [/wstecz/g, 'backward'], [/Mediana czasowa/g, 'Temporal median'],
+  [/maska klucza F(\d+) wychodzi poza kadr odcinka/g, 'the key mask on frame $1 goes outside its crop']
 ];
 function english(s) {
   let out = String(s || '');
@@ -369,7 +374,7 @@ async function shotSteps(client, info, objects, settings, hooks, opts) {
     const r = await followJob(client, () => client.computeAll(name), 'compute_all', h, opts, pings);
     const cr = r.result || {};
     steps.push({ object: name, stage: 'core', ok: r.ok, error: r.error, seconds: r.seconds, job: r.job && { id: r.job.id, done: r.job.done, total: r.job.total, state: r.job.state },
-      recomputed: cr.recomputed, cached: cr.cached, cropsRecomputed: cr.crops_recomputed, cropsReason: cr.crops_reason });
+      recomputed: cr.recomputed, cached: cr.cached, cropsRecomputed: cr.crops_recomputed, cropsReason: cr.crops_reason ? english(cr.crops_reason) : cr.crops_reason });
     if (!r.ok) return finish(false, r.error);
     if (r.result && r.result.mask12_error) h.log('"' + name + '": ' + explain(r.result.mask12_error));
   }
@@ -382,6 +387,8 @@ async function shotSteps(client, info, objects, settings, hooks, opts) {
   let exp = await followJob(client, () => client.exportMattes(exportBody(source)), null, h, opts, pings);
   steps.push({ stage: 'export', source, ok: exp.ok, error: exp.error, seconds: exp.seconds });
   if (!exp.ok && source === 'active' && !h.isCancelled()) {
+    // expected on an update when nothing current is active: not a failure of the run, the next step makes the edges
+    Object.assign(steps[steps.length - 1], { ok: true, skipped: 'nothing current active in MatteDesk', error: null, detail: exp.error });
     h.log('Nothing current is active in MatteDesk (' + exp.error + '). Making MatAnyone2 edges again.');
     source = (await softEdges()) ? 'matanyone' : 'core';
     exp = await followJob(client, () => client.exportMattes(exportBody(source)), null, h, opts, pings);
@@ -491,19 +498,18 @@ function maskPoints(masks, width, height) {
   const positive = [];
   if (cand.length) {
     const maxD = Math.max.apply(null, cand.map(c => c.d));
-    // only well inside: a loose rectangle's lower half is often ground (MT car, 12-04)
-    const deep = cand.filter(c => c.d >= 0.75 * maxD);
-    let pick = deep.reduce((a, c) => (c.d > a.d ? c : a));
-    positive.push(pick.q);
-    while (positive.length < 3) {
-      let best = null, bestD = 0;
-      deep.forEach(c => {
-        const m = Math.min.apply(null, positive.map(p => Math.hypot(p[0] - c.q[0], p[1] - c.q[1])));
-        if (m > bestD) { bestD = m; best = c; }
-      });
-      if (!best || bestD < 0.4 * maxD) break;
-      positive.push(best.q);
-    }
+    // one click at 15 / 50 / 85 % along the masks' long axis (MT 12-04: three clicks bunched in the middle left the
+    // car's front out); in each slice the deepest point, ties to the middle of the short axis. Only points well
+    // inside count: a loose rectangle's lower half is often ground.
+    const wide = box[2] - box[0] >= box[3] - box[1];
+    const ax = wide ? 0 : 1, lo = box[ax], len = (wide ? box[2] - box[0] : box[3] - box[1]) || 1;
+    const mid = wide ? (box[1] + box[3]) / 2 : (box[0] + box[2]) / 2;
+    [0.5, 0.15, 0.85].forEach(t => {
+      const band = cand.filter(c => Math.abs(c.q[ax] - (lo + t * len)) <= len / 14 && c.d >= 0.4 * maxD);
+      if (!band.length) return;
+      const best = band.reduce((a, c) => (c.d > a.d + 1e-6 || (Math.abs(c.d - a.d) <= 1e-6 && Math.abs(c.q[1 - ax] - mid) < Math.abs(a.q[1 - ax] - mid)) ? c : a));
+      if (positive.every(p => Math.hypot(p[0] - best.q[0], p[1] - best.q[1]) > len / 6)) positive.push(best.q);
+    });
   }
   const negative = [];
   removes.forEach(p => {

@@ -54,6 +54,9 @@ test('Update, not Commercial-safe, nothing current active: makes MatAnyone2 edge
     assert.deepStrictEqual(reqs(m, 'POST', /^\/api\/export$/).map(r => r.body.source), ['active', 'matanyone']);
     assert.strictEqual(reqs(m, 'POST', /\/finalize$/).length, 1);
     assert.deepStrictEqual(res.models, ['SAM 3.1', 'MatAnyone2']);
+    const ex = res.steps.filter(x => x.stage === 'export');
+    assert.deepStrictEqual(ex.map(x => x.ok), [true, true]);
+    assert.strictEqual(ex[0].skipped, 'nothing current active in MatteDesk');
   }));
 
 test('modelsOfEdges', () => {
@@ -72,6 +75,13 @@ test('maskPoints: a loose rectangle gives include clicks deep inside and exclude
   r.positive.forEach(q => assert.ok(inside(q, [440, 230, 760, 470]), 'deep inside: ' + q));
   assert.strictEqual(r.negative.length, 4);
   r.negative.forEach(q => assert.ok(!inside(q, [400, 200, 800, 500]), 'outside: ' + q));
+});
+
+test('maskPoints: include clicks spread along the long axis (front, middle and back of a car)', () => {
+  const r = flow.maskPoints([{ mode: 'add', points: [[0, 290], [860, 290], [860, 740], [0, 740]] }], 1920, 804);
+  const xs = r.positive.map(q => q[0]).sort((a, b) => a - b);
+  assert.strictEqual(xs.length, 3);
+  assert.ok(xs[0] < 0.25 * 860 && xs[2] > 0.75 * 860, JSON.stringify(r.positive));
 });
 
 test('maskPoints: a Subtract mask gets an exclude click inside it; no include click lands in it', () => {
