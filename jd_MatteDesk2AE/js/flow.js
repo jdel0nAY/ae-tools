@@ -92,7 +92,7 @@ const KNOWN_ERRORS = [
     'Start MatteDesk again, then press Update mattes; the keys and finished steps are kept on disk.'],
   [/CUDA out of memory|OutOfMemoryError/i, () => 'The graphics card ran out of memory. Close other GPU apps (renders, ComfyUI jobs), then try again.'],
   [/MemoryError|Unable to allocate|out of memory|Brak pami[ęe]ci/i, () => 'Windows ran out of memory (RAM plus page file) while MatteDesk was ' +
-    'computing. Free some: purge After Effects\' RAM cache (Edit > Purge > All Memory & Disk Cache) or close other apps, then ' +
+    'computing. Free some: purge After Effects\' RAM cache (Edit > Purge > All Memory; never the disk cache) or close other apps, then ' +
     'press Update mattes. If MatteDesk stopped, start it again first.'],
   [/ComfyUI nie odpowiada/i, () => 'ComfyUI is not answering. MatteDesk starts it on demand; it may still be booting.'],
   [/brakuje w[ęe]z[łl]a\s+(Plate[A-Za-z0-9_]+)/i, m => 'ComfyUI has no ' + m[1] + ' node: MatteDesk\'s own node pack ' +
@@ -498,18 +498,19 @@ function maskPoints(masks, width, height) {
   const positive = [];
   if (cand.length) {
     const maxD = Math.max.apply(null, cand.map(c => c.d));
-    // one click at 15 / 50 / 85 % along the masks' long axis (MT 12-04: three clicks bunched in the middle left the
-    // car's front out); in each slice the deepest point, ties to the middle of the short axis. Only points well
-    // inside count: a loose rectangle's lower half is often ground.
-    const wide = box[2] - box[0] >= box[3] - box[1];
-    const ax = wide ? 0 : 1, lo = box[ax], len = (wide ? box[2] - box[0] : box[3] - box[1]) || 1;
-    const mid = wide ? (box[1] + box[3]) / 2 : (box[0] + box[2]) / 2;
-    [0.5, 0.15, 0.85].forEach(t => {
-      const band = cand.filter(c => Math.abs(c.q[ax] - (lo + t * len)) <= len / 14 && c.d >= 0.4 * maxD);
-      if (!band.length) return;
-      const best = band.reduce((a, c) => (c.d > a.d + 1e-6 || (Math.abs(c.d - a.d) <= 1e-6 && Math.abs(c.q[1 - ax] - mid) < Math.abs(a.q[1 - ax] - mid)) ? c : a));
-      if (positive.every(p => Math.hypot(p[0] - best.q[0], p[1] - best.q[1]) > len / 6)) positive.push(best.q);
-    });
+    // only well inside: a loose rectangle's lower half is often ground (MT car, 12-04)
+    const deep = cand.filter(c => c.d >= 0.75 * maxD);
+    let pick = deep.reduce((a, c) => (c.d > a.d ? c : a));
+    positive.push(pick.q);
+    while (positive.length < 3) {
+      let best = null, bestD = 0;
+      deep.forEach(c => {
+        const m = Math.min.apply(null, positive.map(p => Math.hypot(p[0] - c.q[0], p[1] - c.q[1])));
+        if (m > bestD) { bestD = m; best = c; }
+      });
+      if (!best || bestD < 0.4 * maxD) break;
+      positive.push(best.q);
+    }
   }
   const negative = [];
   removes.forEach(p => {

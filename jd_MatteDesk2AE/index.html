@@ -48,6 +48,14 @@
     <button type="button" id="updateBtn" disabled title="Recompute what changed in MatteDesk and swap the mattes in the _MATTES precomp">Update mattes</button>
   </section>
 
+  <section id="askBox" class="ask" hidden>
+    <div id="askText"></div>
+    <div class="row">
+      <button type="button" id="askYes" class="go">Purge and compute</button>
+      <button type="button" id="askNo">Compute anyway</button>
+    </div>
+  </section>
+
   <section>
     <div id="step" class="muted">Idle.</div>
     <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="fill"></div></div>

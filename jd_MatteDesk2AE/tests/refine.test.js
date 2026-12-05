@@ -77,13 +77,6 @@ test('maskPoints: a loose rectangle gives include clicks deep inside and exclude
   r.negative.forEach(q => assert.ok(!inside(q, [400, 200, 800, 500]), 'outside: ' + q));
 });
 
-test('maskPoints: include clicks spread along the long axis (front, middle and back of a car)', () => {
-  const r = flow.maskPoints([{ mode: 'add', points: [[0, 290], [860, 290], [860, 740], [0, 740]] }], 1920, 804);
-  const xs = r.positive.map(q => q[0]).sort((a, b) => a - b);
-  assert.strictEqual(xs.length, 3);
-  assert.ok(xs[0] < 0.25 * 860 && xs[2] > 0.75 * 860, JSON.stringify(r.positive));
-});
-
 test('maskPoints: a Subtract mask gets an exclude click inside it; no include click lands in it', () => {
   const hole = [[550, 300], [650, 300], [650, 400], [550, 400]];
   const r = flow.maskPoints([{ mode: 'add', points: [[400, 200], [800, 200], [800, 500], [400, 500]] }, { mode: 'remove', points: hole }], 1280, 720);

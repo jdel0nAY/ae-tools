@@ -41,3 +41,5 @@ button.small{padding:2px 7px;font-size:11px}
 .obj .pts{color:var(--muted);min-width:2.5em;text-align:right}
 label.check{display:flex;align-items:center;gap:6px;color:var(--fg);font-size:12px}
 #openBtn,#updateBtn{flex:1}
+.ask { border: 1px solid #f47e20; border-radius: 4px; padding: 6px 8px; }
+.ask #askText { margin-bottom: 6px; }

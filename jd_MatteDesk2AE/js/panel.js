@@ -297,7 +297,10 @@
       Math.round(job.elapsed_s || 0) + ' s' + (job.gpu_wait ? ' · waiting for GPU: ' + job.gpu_wait : '');
   }
 
-  $('cancelBtn').addEventListener('click', function () { cancelled = true; $('cancelBtn').disabled = true; });
+  $('cancelBtn').addEventListener('click', function () {
+    cancelled = true; $('cancelBtn').disabled = true;
+    if (!$('askBox').hidden && $('askNo').onclick) $('askNo').onclick();   // close the memory question; the run then stops
+  });
 
   $('computeBtn').addEventListener('click', function () { run(false); });
   $('updateBtn').addEventListener('click', function () { run(true); });
@@ -409,10 +412,27 @@
       var msg = 'Windows has only ' + gb.toFixed(1) + ' GB of memory left (RAM + page file). MatteDesk can run out and stop. ' +
         'Purge the After Effects image caches first? (Undo history is kept.)';
       log(msg);
-      if (!window.confirm(msg)) return;
-      return host('md2ae_purgeImageCaches()').then(function () {
+      // in the panel, not window.confirm: CEP shows confirm() as a tiny strip off the panel (MT 12-04), so the run looked hung
+      return askInPanel(msg).then(function (yes) {
+        if (!yes) { log('Computing without purging.'); return; }
+        return host('md2ae_purgeImageCaches()').then(function () {
         return freeCommitGB().then(function (after) { log('AE image caches purged' + (after != null ? '; ' + after.toFixed(1) + ' GB free now.' : '.')); });
+        });
       });
+    });
+  }
+  function askInPanel(msg) {
+    return new Promise(function (resolve) {
+      $('askText').textContent = msg;
+      $('askBox').hidden = false;
+      $('step').textContent = 'Waiting for your answer below the buttons.';
+      function done(v) {
+        $('askBox').hidden = true;
+        $('askYes').onclick = $('askNo').onclick = null;
+        resolve(v);
+      }
+      $('askYes').onclick = function () { done(true); };
+      $('askNo').onclick = function () { done(false); };
     });
   }
 
