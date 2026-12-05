@@ -123,7 +123,7 @@ function explain(msg) {
 // MatteDesk's job labels and steps (progress line) in English. Phrases, longest first; anything unknown stays as it is.
 const PHRASES = [
   [/Przelicz nieaktualne/g, 'Compute'], [/Przelicz finalnie/g, 'Final pass'], [/Przelicz zależne/g, 'Recompute dependents'],
-  [/Kadrowanie całego ujęcia/g, 'Cropping the whole shot'], [/Kadrowanie/g, 'Cropping'],
+  [/Kadrowanie całego ujęcia/g, 'Crop pass over the whole source (by design; the matte uses your range)'], [/Kadrowanie/g, 'Cropping'],
   [/Rdzeń SAM 3\.1/g, 'SAM 3.1 core'], [/Rdzeń w przód/g, 'Core, forward'], [/Rdzeń wstecz/g, 'Core, backward'],
   [/Stabilizacja rdzenia \(z dysku\)/g, 'Stabilising the core (from disk)'], [/Stabilizacja rdzenia/g, 'Stabilising the core'],
   [/Zapisuję rdzeń/g, 'Saving the core'], [/Rdzeń/g, 'Core'], [/rdzeń/g, 'core'],
@@ -574,7 +574,26 @@ function mattesArgs(info, res) {
   };
 }
 
+// Which panel object do the AE masks key? A mask named after an object keys that object (MT 12-04: 'car' masks
+// re-keyed the selected 'soldier'). Masks with AE's default names ("Mask 1") key the selected object.
+function pickMaskTarget(objects, active, masks) {
+  const byName = {};
+  (objects || []).forEach((o, i) => { const n = String(o.name || '').trim().toLowerCase(); if (n && !(n in byName)) byName[n] = i; });
+  const hit = [];
+  (masks || []).forEach(m => {
+    const i = byName[String(m.name || '').trim().toLowerCase()];
+    if (i !== undefined && hit.indexOf(i) < 0) hit.push(i);
+  });
+  if (hit.length > 1) {
+    return { index: -1, error: 'The masks name several objects (' + hit.map(i => objects[i].name).join(', ') +
+      '). Key one object at a time: keep only its masks on the plate layer, or rename the others.' };
+  }
+  if (hit.length === 1) return { index: hit[0], byName: true };
+  return { index: active, byName: false };
+}
+
 module.exports = {
+  pickMaskTarget,
   prepareShot, keyObject, keyFromMasks, maskPoints, keySig, modelsOfEdges, english,
   mattesArgs,
   sequencePattern, safeName, shotName, workDirFor, colorspaceFor, workRange, clampPoints, frameFile,

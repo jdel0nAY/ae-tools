@@ -376,6 +376,15 @@
       var mk = JSON.parse(r);
       if (!mk.ok) throw new Error(mk.error);
       if (mk.skipped.length) log('Masks left out: ' + mk.skipped.join(', ') + '.');
+      var pick = flow.pickMaskTarget(objects, active, mk.masks);
+      if (pick.error) throw new Error(pick.error);
+      if (pick.index !== active) {
+        active = pick.index; renderObjects(); drawDots();
+        log('The masks are named "' + objects[active].name + '": keying that object, not the one that was selected.');
+      } else if (!pick.byName) {
+        log('Masks keyed into the selected object "' + (objects[active].name || 'object') + '". Name a mask after an object to key that one.');
+      }
+      o = objects[active];
       return flow.keyFromMasks(client, shot, o, mk, h, { width: layerInfo.width, height: layerInfo.height });
     }).then(function (k) {
       o.keyed = true;

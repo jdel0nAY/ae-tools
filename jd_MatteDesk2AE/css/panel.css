@@ -7,6 +7,7 @@ header{display:flex;align-items:center;gap:6px;min-height:24px}
 header #srv{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dot{width:8px;height:8px;border-radius:50%;flex:0 0 auto}
 .dot.on{background:var(--ok)} .dot.off{background:var(--bad)} .dot.wait{background:var(--accent)}
+[hidden]{display:none!important}
 section{display:flex;flex-direction:column;gap:4px}
 section.row{flex-direction:row;gap:6px}
 label{color:var(--muted);font-size:11px}

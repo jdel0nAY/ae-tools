@@ -175,3 +175,12 @@ test('Compute skips re-keying an object keyed from AE masks (no prompt, no click
     assert.strictEqual(res.ok, true, res.error);
     assert.strictEqual(reqs(m, 'POST', /\/detect$|\/points\//).length, 0);
   }));
+
+test('pickMaskTarget: a mask named after an object keys that object', () => {
+  const objs = [{ name: 'soldier' }, { name: 'car' }];
+  assert.deepStrictEqual(flow.pickMaskTarget(objs, 0, [{ name: 'Car ' }, { name: 'Mask 2' }]), { index: 1, byName: true });
+  assert.deepStrictEqual(flow.pickMaskTarget(objs, 0, [{ name: 'Mask 1' }]), { index: 0, byName: false });
+  const two = flow.pickMaskTarget(objs, 1, [{ name: 'car' }, { name: 'soldier' }]);
+  assert.strictEqual(two.index, -1);
+  assert.ok(/several objects \(car, soldier\)/.test(two.error));
+});
