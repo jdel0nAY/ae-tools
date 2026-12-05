@@ -184,3 +184,7 @@ test('pickMaskTarget: a mask named after an object keys that object', () => {
   assert.strictEqual(two.index, -1);
   assert.ok(/several objects \(car, soldier\)/.test(two.error));
 });
+
+test('explain: a cancel reads just "Cancelled."', () => {
+  assert.strictEqual(flow.explain('Przerwane przez użytkownika'), 'Cancelled.');
+});

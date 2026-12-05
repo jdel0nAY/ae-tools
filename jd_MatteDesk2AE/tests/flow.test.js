@@ -86,7 +86,7 @@ test('Cancel stops the job and reports it', () => withMock({ frames: 200, frameM
   }, { pollMs: 40 });
   assert.strictEqual(res.ok, false);
   assert.strictEqual(res.job.state, 'cancelled');
-  assert.match(res.error, /przerwane/);
+  assert.strictEqual(res.error, 'Cancelled.');
 }));
 
 test('the event loop stays free while a long job runs', () => withMock({ frames: 40, frameMs: 25 }, async (m, client) => {

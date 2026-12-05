@@ -116,7 +116,7 @@ function explain(msg) {
   const s = String(msg || '');
   for (const [re, say] of KNOWN_ERRORS) {
     const m = s.match(re);
-    if (m) return say(m) + ' (MatteDesk: ' + s + ')';
+    if (m) { const en = say(m); return en === 'Cancelled.' ? en : en + ' (MatteDesk: ' + s + ')'; }   // a cancel needs no Polish original (MT 12-04)
   }
   return s;
 }
