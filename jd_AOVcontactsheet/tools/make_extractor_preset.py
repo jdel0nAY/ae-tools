@@ -30,6 +30,13 @@ SLOTS = {"red": 0x30F, "green": 0x3B3, "blue": 0x457, "alpha": 0x4FB}
 TEMPLATE_SIZE = 5186
 STRIDE = 0xA4          # distance between slots
 SAFE_NAME_BYTES = 64   # generous, still far short of the next slot
+FIELDS_BEFORE_NAME = 35  # each slot starts this far before its name: status, index
+BLOB_END = 0x57C       # end of the effect's arbitrary data; the XMP packet starts here
+
+
+def name_end(off):
+    """End of the space a name may use: the next slot's fields, or the data's end."""
+    return min(off + STRIDE - FIELDS_BEFORE_NAME, BLOB_END)
 
 
 def read_names(buf):
@@ -47,11 +54,10 @@ def patch(buf, names):
         new = names[slot].encode("latin-1")
         if len(new) + 1 > SAFE_NAME_BYTES:
             raise ValueError(f"{slot} name is too long: {names[slot]!r}")
-        # clear the old string's span, then write the new one
-        old = b[off:off + SAFE_NAME_BYTES]
-        z = old.find(b"\0")
-        span = (z if z >= 0 else SAFE_NAME_BYTES)
-        b[off:off + span] = b"\0" * span
+        # Clear everything up to the next slot's fields, not just the old name:
+        # After Effects saves whatever was in memory there, which can include the
+        # path of the user's own folder. The status and index fields stay as they are.
+        b[off:name_end(off)] = b"\0" * (name_end(off) - off)
         b[off:off + len(new)] = new
         b[off + len(new)] = 0
     return bytes(b)
