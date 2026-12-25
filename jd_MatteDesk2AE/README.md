@@ -36,8 +36,8 @@ The "not the original plate" prerender comes in a later step.
 - `host/host.jsx` (ExtendScript) reads the selected layer: file, fps, size, frame count, and warnings when the
   layer isn't the original plate (effects, masks, time remap, stretch, frame blending, transforms, size mismatch).
 - `js/flow.js` is the Compute flow (open or create the shot, set the frame range, key each object from its
-  clicks or its prompt, compute them one by one, then one export for all, so front objects are subtracted from
-  the ones behind as in MatteDesk). It has no DOM or AE code, so it is tested in plain Node against `tests/mock_mattedesk.js`.
+  clicks or its prompt, compute them one by one, then one export for all). MatteDesk up to 0.71 cuts front objects
+  out of the mattes behind them; from 0.72 every matte is whole, so mattes can overlap. It has no DOM or AE code, so it is tested in plain Node against `tests/mock_mattedesk.js`.
 - `js/crypto.js` writes a `jd_exrc` job file and runs it as a child process, reading its JSON progress lines;
   Cancel stops only that process. Tested with a fake CLI (`tests/fake_exrc.js`) and, when a build is present, the real one.
 - MatteDesk projects go in a `_md2ae` folder next to the footage.

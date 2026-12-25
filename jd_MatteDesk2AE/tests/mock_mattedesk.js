@@ -13,7 +13,9 @@ function start(opts) {
   // pointsEmpty: the points route answers 200 + empty:true (MatteDesk's "nothing found at these clicks").
   // finalizeError: detail of a 409 from finalize (e.g. a missing MatAnyone2 node). firstFrame: MatteDesk's first frame.
   // coreDone: objects whose stage strip says the core is current. dieOnCompute: the server dies mid compute_all (MemoryError).
-  const o = Object.assign({ frames: 20, frameMs: 40, busy: false, detectNone: false, detectErrors: [], pointsEmpty: false,
+  // stall: [{ path: RegExp, ms }], the first request to each path is answered that much later (MatteDesk 0.72 goes quiet
+  // for a while after it opens a new shot).
+  const o = Object.assign({ stall: [], frames: 20, frameMs: 40, busy: false, detectNone: false, detectErrors: [], pointsEmpty: false,
     finalizeError: null, activeStale: false, activeEdge: null, firstFrame: 1001, width: 1280, height: 720, coreDone: [], dieOnCompute: false, keptKinds: {}, detectNoneFor: [], dropEveryOtherJobs: false }, opts || {});
   const detectErrors = o.detectErrors.slice();
   const st = { jobs: [], nextId: 1, objects: [], requests: [], cancel: false, opened: null, workArea: null, keys: {} };
@@ -29,10 +31,13 @@ function start(opts) {
     return st.jobs.map(j => Object.assign({}, j, { elapsed_s: Math.round(((j.ended || now) - j.started) * 10) / 10 }));
   }
 
+  const stalls = o.stall.slice();
   const server = http.createServer((req, res) => {
     let raw = '';
     req.on('data', c => { raw += c; });
-    req.on('end', () => {
+    req.on('end', async () => {
+      const i = stalls.findIndex(x => x.path.test(req.url));
+      if (i >= 0) { const ms = stalls.splice(i, 1)[0].ms; await new Promise(r => setTimeout(r, ms)); }
       const url = new URL(req.url, 'http://x');
       const body = raw ? JSON.parse(raw) : null;
       if (st.dead) return req.socket.destroy();

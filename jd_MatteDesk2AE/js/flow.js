@@ -180,9 +180,9 @@ function optsOf(opts) {
 // Open (or create) the shot in MatteDesk and set its work area from the layer's in and out points.
 async function prepareShot(client, info, hooks) {
   const h = hooksOf(hooks);
-  const v = await client.version();
+  const v = await client.version(true);
   h.log('MatteDesk ' + v.version + ' answers.');
-  const busy = runningJob(await client.jobs());
+  const busy = runningJob(await client.jobs(true));
   if (busy) throw new Error('MatteDesk is busy: "' + busy.label + '". Wait for it, or cancel it in MatteDesk.');
 
   const seq = sequencePattern(info.path);
@@ -282,7 +282,7 @@ async function coreIsCurrent(client, name) {
 // Fire a long job (the request stays open until it ends), follow it through /api/jobs, ping AE meanwhile.
 async function followJob(client, start, kind, hooks, opts, pings) {
   const h = hooksOf(hooks), o = optsOf(opts);
-  const before = maxJobId(await client.jobs());
+  const before = maxJobId(await client.jobs(true));
   let settled = null;
   const t0 = Date.now();
   start().then(r => { settled = { ok: true, r }; }, e => { settled = { ok: false, e }; });

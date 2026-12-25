@@ -22,6 +22,10 @@ function detailOf(body) {
 function createClient(opts) {
   const host = (opts && opts.host) || '127.0.0.1';
   const port = (opts && opts.port) || 8765;
+  // MatteDesk 0.72 can answer nothing for a while after it opens a new shot. A server that is not running refuses the
+  // connection at once, so the calls of a run can wait; only the panel's server check and the progress reads give up early.
+  const waitMs = (opts && opts.waitMs) || 120000;
+  const quick = ms => (opts && opts.quickMs) || ms;
 
   function request(method, p, body, timeoutMs) {
     return new Promise((resolve, reject) => {
@@ -67,43 +71,44 @@ function createClient(opts) {
 
   return {
     request,
-    version: () => request('GET', '/api/version', undefined, 2500).then(json),
-    jobs: () => request('GET', '/api/jobs', undefined, 5000).then(json),
-    currentProject: () => request('GET', '/api/project/current', undefined, 5000).then(json),
+    // wait = true inside a run: hold on while MatteDesk is busy.
+    version: wait => request('GET', '/api/version', undefined, wait ? waitMs : quick(2500)).then(json),
+    jobs: wait => request('GET', '/api/jobs', undefined, wait ? waitMs : quick(5000)).then(json),
+    currentProject: () => request('GET', '/api/project/current', undefined, waitMs).then(json),
     openOrCreate: req => request('POST', '/api/project/open_or_create', req, 600000).then(json),
-    objects: () => request('GET', '/api/objects', undefined, 10000).then(json),
-    createObject: (name, prompts) => request('POST', '/api/object', { name, prompts: prompts || [] }, 10000).then(json),
+    objects: () => request('GET', '/api/objects', undefined, waitMs).then(json),
+    createObject: (name, prompts) => request('POST', '/api/object', { name, prompts: prompts || [] }, waitMs).then(json),
     detect: (name, frame, prompt) =>
       request('POST', '/api/object/' + enc(name) + '/detect', { frame, prompt: prompt || null }, 600000).then(json),
     choose: (name, frame, candidate) =>
-      request('POST', '/api/object/' + enc(name) + '/choose', { frame, candidate: candidate || 0 }, 60000).then(json),
+      request('POST', '/api/object/' + enc(name) + '/choose', { frame, candidate: candidate || 0 }, waitMs).then(json),
     // Long job: the request stays open until MatteDesk finishes. No timeout; progress comes from jobs().
     computeAll: name => request('POST', '/api/object/' + enc(name) + '/compute_all', {}).then(json),
-    cancel: () => request('POST', '/api/jobs/cancel', {}, 10000).then(json),
+    cancel: () => request('POST', '/api/jobs/cancel', {}, waitMs).then(json),
     // Stage strip of an object: {stages: [{id: 'core'|'final'|…, state: 'done'|'stale'|'todo'|'locked'}], …}.
-    stages: name => request('GET', '/api/object/' + enc(name) + '/stages', undefined, 30000).then(json),
+    stages: name => request('GET', '/api/object/' + enc(name) + '/stages', undefined, waitMs).then(json),
     // [first, last] MatteDesk frames, or null for the whole shot (the work area is kept in project.json).
-    setWorkArea: range => request('PUT', '/api/project/work_area', { range: range || null }, 10000).then(json),
+    setWorkArea: range => request('PUT', '/api/project/work_area', { range: range || null }, waitMs).then(json),
     // Include / exclude clicks (plate pixels) on one frame = that frame's key. 200 with empty:true = nothing found.
     setPoints: (name, frame, pts) =>
       request('POST', '/api/object/' + enc(name) + '/points/' + enc(frame), pts, 600000).then(json),
     // A key from a mask: polygons [{mode: 'add'|'remove', p: [[x, y], ...]}] on an empty base (source 'empty').
     // Deletes a whole object (its folder in the shot); exported files stay.
-    deleteObject: name => request('DELETE', '/api/object/' + enc(name), undefined, 30000).then(json),
+    deleteObject: name => request('DELETE', '/api/object/' + enc(name), undefined, waitMs).then(json),
     // Deletes a key; a user's key needs confirm=true (MatteDesk keeps an undo history of keys).
     deleteKey: (name, frame) =>
-      request('DELETE', '/api/object/' + enc(name) + '/keys/' + enc(frame) + '?confirm=true', undefined, 30000).then(json),
+      request('DELETE', '/api/object/' + enc(name) + '/keys/' + enc(frame) + '?confirm=true', undefined, waitMs).then(json),
     saveKey: (name, frame, body) =>
-      request('POST', '/api/object/' + enc(name) + '/keys/' + enc(frame), body, 60000).then(json),
+      request('POST', '/api/object/' + enc(name) + '/keys/' + enc(frame), body, waitMs).then(json),
     // Long jobs, no timeout, like computeAll.
     finalize: (name, body) => request('POST', '/api/object/' + enc(name) + '/finalize', body || {}).then(json),
     exportMattes: body => request('POST', '/api/export', body || {}).then(json),
     // Plate still (proxy JPEG) and an object's contour over it, as data URIs for the panel.
-    frameImage: frame => request('GET', '/api/frame/' + enc(frame), undefined, 30000).then(dataUri),
+    frameImage: frame => request('GET', '/api/frame/' + enc(frame), undefined, waitMs).then(dataUri),
     objectKeyMask: (name, frame) =>
-      request('GET', '/api/object/' + enc(name) + '/frame/' + enc(frame) + '?view=key', undefined, 30000).then(dataUri),
+      request('GET', '/api/object/' + enc(name) + '/frame/' + enc(frame) + '?view=key', undefined, waitMs).then(dataUri),
     objectOverlay: (name, frame) =>
-      request('GET', '/api/object/' + enc(name) + '/frame/' + enc(frame) + '?view=overlay', undefined, 30000).then(dataUri),
+      request('GET', '/api/object/' + enc(name) + '/frame/' + enc(frame) + '?view=overlay', undefined, waitMs).then(dataUri),
     // JPEG of the running job's last finished frame as a data URI, or null (204 = nothing yet).
     thumb: jobId => request('GET', '/api/jobs/thumb' + (jobId != null ? '?job=' + enc(jobId) : ''), undefined, 10000).then(dataUri)
   };

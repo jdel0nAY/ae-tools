@@ -84,7 +84,9 @@
       serverUp = true; mdVersion = v.version;
       setServer('on', 'MatteDesk ' + v.version + (v.stale ? ' (restart pending)' : '') + ' · connected');
       if (!was && layerInfo && !shot) openShot();
-    }, function () {
+    }, function (e) {
+      // no answer in time = running but busy (e.g. preparing a new shot); not running = connection refused
+      if (e.code === 'ETIMEDOUT' && serverUp) { setServer('wait', 'MatteDesk is busy…'); return; }
       serverUp = false;
       setServer('off', 'MatteDesk is not running.');
     });
