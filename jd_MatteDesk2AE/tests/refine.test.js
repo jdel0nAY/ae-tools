@@ -247,3 +247,18 @@ test('Whole scene: an object that was already in MatteDesk is never deleted', ()
     assert.strictEqual(res.ok, true, res.error);
     assert.strictEqual(reqs(m, 'DELETE', /^\/api\/object\//).length, 0);
   }));
+
+test('Whole scene: another SAM 3.1 failure still stops the run (only "zero masks" means not found)', () =>
+  withMock({ frames: 4, frameMs: 2, detectErrors: ['SAM 3.1 nie powiódł się: Błąd w węźle SAM3_Detect: boom'] }, async (m, client) => {
+    await assert.rejects(flow.runShot(client, Object.assign({}, INFO, { frames: 4, outPoint: 4 / 24 }),
+      flow.sceneRows('person', []), { commercialSafe: true }, {}, { pollMs: 10 }), /SAM3_Detect: boom/);
+  }));
+
+test('Progress reads that fail now and then are logged once per job', () =>
+  withMock({ frames: 10, frameMs: 20, dropEveryOtherJobs: true }, async (m, client) => {
+    const logs = [];
+    const r = await flow.followJob(client, () => client.computeAll('ball'), 'compute_all', { log: s => logs.push(s) }, { pollMs: 5 }, []);
+    assert.strictEqual(r.ok, true, r.error);
+    assert.ok(m.st.jobReads > 6, 'reads: ' + m.st.jobReads);
+    assert.strictEqual(logs.filter(l => /Progress read failed/.test(l)).length, 1, logs.join('\n'));
+  }));

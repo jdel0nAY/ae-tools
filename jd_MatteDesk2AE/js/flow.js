@@ -86,6 +86,9 @@ function startStallMeter(everyMs) {
   return { stop() { clearInterval(t); return { worstLateMs: Math.max(0, worst), ticks }; } };
 }
 
+// How MatteDesk 0.63 reports a prompt SAM 3.1 finds nothing for: ComfyUI's SaveImage fails on zero masks (409).
+const ZERO_MASKS = /SAM 3\.1 .*SaveImage: index 0 is out of bounds for dimension 0 with size 0/i;
+
 // MatteDesk answers in Polish. Known messages get an English line first; the original stays in brackets.
 const KNOWN_ERRORS = [
   [/ECONNREFUSED|ECONNRESET|socket hang up/i, () => 'MatteDesk stopped answering: it is not running any more (it may have crashed). ' +
@@ -105,6 +108,7 @@ const KNOWN_ERRORS = [
   [/Punkt poza kadrem/i, () => 'A click is outside the frame. Click on the picture.'],
   [/nie znalaz[łl] obiektu przy tych punktach/i, () => 'SAM 3.1 found nothing at these clicks. Add an include click clearly on the object.'],
   [/nie znalaz[łl] obiektu z promptu/i, () => 'SAM 3.1 found nothing for this prompt. Change the prompt or add an include click.'],
+  [ZERO_MASKS, () => 'SAM 3.1 found nothing. Change the prompt or add an include click.'],
   [/Najpierw .Przelicz finalnie/i, () => 'MatteDesk has no current final pass for an object (an export never takes the core or an out-of-date result).'],
   [/Brak wyniku ze [źz]r[óo]d[łl]a/i, () => 'MatteDesk has no finished matte to export for an object.'],
   [/Brak klucza w tej klatce/i, () => 'MatteDesk has no key for this object on this frame.'],
@@ -226,7 +230,8 @@ async function keyObject(client, object, frame, size, hooks, opts) {
     else h.log('"' + name + '" keyed from the clicks on frame ' + frame + '.');
   } else {
     h.status('Finding "' + prompt + '" on frame ' + frame + '…');
-    const det = await whenComfyReady(() => client.detect(name, frame, prompt), h, o.comfyWaitMs, o.comfyEveryMs);
+    const det = await whenComfyReady(() => client.detect(name, frame, prompt), h, o.comfyWaitMs, o.comfyEveryMs)
+      .catch(e => { if (ZERO_MASKS.test(e.message)) return { candidates: [] }; throw e; });
     const n = (det.candidates || []).length;
     if (!n) throw new Error('MatteDesk found nothing for "' + prompt + '" on frame ' + frame + '. Try another prompt, or click on the object.');
     await client.choose(name, frame, 0);
@@ -238,7 +243,7 @@ async function keyObject(client, object, frame, size, hooks, opts) {
 
 // SAM 3.1 found nothing at the clicks or for the prompt (our message or MatteDesk's own).
 function nothingFound(msg) {
-  return /found nothing|nie znalaz[łl] obiektu|SAM 3\.1 found none/i.test(String(msg || ''));
+  return ZERO_MASKS.test(String(msg || '')) || /found nothing|nie znalaz[łl] obiektu|SAM 3\.1 found none/i.test(String(msg || ''));
 }
 
 // Whole scene (design question 7): the default prompts, front first, because MatteDesk orders objects in the order
@@ -281,7 +286,7 @@ async function followJob(client, start, kind, hooks, opts, pings) {
   let settled = null;
   const t0 = Date.now();
   start().then(r => { settled = { ok: true, r }; }, e => { settled = { ok: false, e }; });
-  let job = null, lastSeq = null, cancelSent = false, pollFails = 0;
+  let job = null, lastSeq = null, cancelSent = false, pollFails = 0, slowLogged = false;
   while (true) {
     await sleep(o.pollMs);
     if (h.isCancelled() && !cancelSent) { cancelSent = true; await client.cancel().catch(() => {}); h.log('Cancel sent.'); }
@@ -295,7 +300,9 @@ async function followJob(client, start, kind, hooks, opts, pings) {
         if (uri) h.thumb(uri);
       }
     } catch (e) {
-      if (++pollFails <= 2) h.log('Progress read failed: ' + e.message);
+      pollFails++;
+      // once per job: a busy MatteDesk misses many reads, and the job goes on
+      if (!slowLogged) { slowLogged = true; h.log('Progress read failed: ' + e.message + ' (MatteDesk may just be busy; more of these are not logged).'); }
     }
     if (h.pingHost) {
       const p0 = Date.now();
@@ -637,7 +644,7 @@ function pickMaskTarget(objects, active, masks) {
 
 module.exports = {
   pickMaskTarget, nothingFound, sceneRows, SCENE_PROMPTS,
-  prepareShot, keyObject, keyFromMasks, maskPoints, keySig, modelsOfEdges, english,
+  prepareShot, keyObject, followJob, keyFromMasks, maskPoints, keySig, modelsOfEdges, english,
   mattesArgs,
   sequencePattern, safeName, shotName, workDirFor, colorspaceFor, workRange, clampPoints, frameFile,
   pickJob, runningJob, maxJobId, startStallMeter, explain, runCompute, runShot, MODELS

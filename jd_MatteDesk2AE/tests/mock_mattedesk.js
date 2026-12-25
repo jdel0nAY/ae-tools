@@ -8,11 +8,13 @@ const JPEG = Buffer.from('/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP////////////////////
 
 function start(opts) {
   // detectErrors: details answered (409) by the first detect calls, e.g. 'ComfyUI nie odpowiada (127.0.0.1:8000)'.
+  // detectNoneFor: prompts SAM finds nothing for, answered like MatteDesk 0.63: ComfyUI's SaveImage fails on zero masks (409).
+  // dropEveryOtherJobs: every second GET /api/jobs gets no answer (a server busy computing).
   // pointsEmpty: the points route answers 200 + empty:true (MatteDesk's "nothing found at these clicks").
   // finalizeError: detail of a 409 from finalize (e.g. a missing MatAnyone2 node). firstFrame: MatteDesk's first frame.
   // coreDone: objects whose stage strip says the core is current. dieOnCompute: the server dies mid compute_all (MemoryError).
   const o = Object.assign({ frames: 20, frameMs: 40, busy: false, detectNone: false, detectErrors: [], pointsEmpty: false,
-    finalizeError: null, activeStale: false, activeEdge: null, firstFrame: 1001, width: 1280, height: 720, coreDone: [], dieOnCompute: false, keptKinds: {}, detectNoneFor: [] }, opts || {});
+    finalizeError: null, activeStale: false, activeEdge: null, firstFrame: 1001, width: 1280, height: 720, coreDone: [], dieOnCompute: false, keptKinds: {}, detectNoneFor: [], dropEveryOtherJobs: false }, opts || {});
   const detectErrors = o.detectErrors.slice();
   const st = { jobs: [], nextId: 1, objects: [], requests: [], cancel: false, opened: null, workArea: null, keys: {} };
   if (o.busy) st.jobs.push({ id: st.nextId++, kind: 'run', label: 'Someone else', state: 'running', step: '', done: 0, total: 0, started: Date.now() / 1000 });
@@ -38,6 +40,7 @@ function start(opts) {
       const p = url.pathname;
       let m;
       if (req.method === 'GET' && p === '/api/version') return send(res, 200, { version: '0.63-mock', stale: false });
+      if (req.method === 'GET' && p === '/api/jobs' && o.dropEveryOtherJobs && (st.jobReads = (st.jobReads || 0) + 1) % 2 === 0) return req.socket.destroy();
       if (req.method === 'GET' && p === '/api/jobs') return send(res, 200, { jobs: snapshot(), gpu: {} });
       if (req.method === 'POST' && p === '/api/jobs/cancel') { st.cancel = true; return send(res, 200, { success: true, cancelled: true }); }
       if (req.method === 'GET' && p === '/api/jobs/thumb') {
@@ -112,7 +115,8 @@ function start(opts) {
       }
       if ((m = p.match(/^\/api\/object\/([^/]+)\/detect$/))) {
         if (detectErrors.length) return send(res, 409, { detail: detectErrors.shift() });
-        return send(res, 200, { success: true, frame: body.frame, candidates: o.detectNone || o.detectNoneFor.indexOf(body.prompt) >= 0 ? [] : [{ bbox: [1, 2, 3, 4], score: 0.9 }] });
+        if (o.detectNoneFor.indexOf(body.prompt) >= 0) return send(res, 409, { detail: 'SAM 3.1 nie powiódł się: Błąd w węźle SaveImage: index 0 is out of bounds for dimension 0 with size 0' });
+        return send(res, 200, { success: true, frame: body.frame, candidates: o.detectNone ? [] : [{ bbox: [1, 2, 3, 4], score: 0.9 }] });
       }
       if ((m = p.match(/^\/api\/object\/([^/]+)\/choose$/))) return send(res, 200, { success: true });
       if ((m = p.match(/^\/api\/object\/([^/]+)\/compute_all$/))) {
