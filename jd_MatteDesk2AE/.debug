@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Dev only: CEP remote debugging. With PlayerDebugMode on, open http://localhost:8077 in Chrome to see the panel's console. -->
+<ExtensionList>
+  <Extension Id="jd.mattedesk2ae.panel">
+    <HostList>
+      <Host Name="AEFT" Port="8077"/>
+    </HostList>
+  </Extension>
+</ExtensionList>
