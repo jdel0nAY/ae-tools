@@ -12,7 +12,7 @@ function start(opts) {
   // finalizeError: detail of a 409 from finalize (e.g. a missing MatAnyone2 node). firstFrame: MatteDesk's first frame.
   // coreDone: objects whose stage strip says the core is current. dieOnCompute: the server dies mid compute_all (MemoryError).
   const o = Object.assign({ frames: 20, frameMs: 40, busy: false, detectNone: false, detectErrors: [], pointsEmpty: false,
-    finalizeError: null, activeStale: false, activeEdge: null, firstFrame: 1001, width: 1280, height: 720, coreDone: [], dieOnCompute: false, keptKinds: {} }, opts || {});
+    finalizeError: null, activeStale: false, activeEdge: null, firstFrame: 1001, width: 1280, height: 720, coreDone: [], dieOnCompute: false, keptKinds: {}, detectNoneFor: [] }, opts || {});
   const detectErrors = o.detectErrors.slice();
   const st = { jobs: [], nextId: 1, objects: [], requests: [], cancel: false, opened: null, workArea: null, keys: {} };
   if (o.busy) st.jobs.push({ id: st.nextId++, kind: 'run', label: 'Someone else', state: 'running', step: '', done: 0, total: 0, started: Date.now() / 1000 });
@@ -73,6 +73,12 @@ function start(opts) {
         st.keys[decodeURIComponent(m[1])] = { frame: +m[2], kind: 'points' };
         return send(res, 200, { success: true, frame: +m[2], key: { frame: +m[2], author: 'user', kind: 'points' } });
       }
+      if ((m = p.match(/^\/api\/object\/([^/]+)$/)) && req.method === 'DELETE') {
+        const n = decodeURIComponent(m[1]), i = st.objects.findIndex(x => x.name === n);
+        if (i < 0) return send(res, 404, { detail: 'no object ' + n });
+        st.objects.splice(i, 1);
+        return send(res, 200, { success: true });
+      }
       if ((m = p.match(/^\/api\/object\/([^/]+)\/keys\/(\d+)$/)) && req.method === 'DELETE') {
         if (url.searchParams.get('confirm') !== 'true') return send(res, 400, { detail: 'wymaga potwierdzenia' });
         delete o.keptKinds[decodeURIComponent(m[1])];
@@ -90,7 +96,7 @@ function start(opts) {
       if (req.method === 'POST' && p === '/api/export') {
         if (body.source === 'active' && o.activeStale) return send(res, 409, { detail: 'Brak wyniku ze źródła „Aktywna wersja”: x: brak aktualnego wyniku finalnego' });
         const root = (st.opened ? st.opened.work_dir : 'W').split('\\').join('/') + '/export/mattes/';
-        const objs = (body.objects || []).map(n => ({ name: n, matte: root + n + '/' + n + '_####.png',
+        const objs = (body.objects || []).map(n => ({ name: n, depth_order: st.objects.findIndex(x => x.name === n), matte: root + n + '/' + n + '_####.png',
           version: body.source === 'core' ? 'core' : 'v001', edge_mode: body.source === 'core' ? 'core' : (body.source === 'active' ? (o.activeEdge || 'matanyone') : 'matanyone') }));
         return send(res, 200, { success: true, outputs: { objects: objs }, source: body.source, scope: body.scope });
       }
@@ -106,7 +112,7 @@ function start(opts) {
       }
       if ((m = p.match(/^\/api\/object\/([^/]+)\/detect$/))) {
         if (detectErrors.length) return send(res, 409, { detail: detectErrors.shift() });
-        return send(res, 200, { success: true, frame: body.frame, candidates: o.detectNone ? [] : [{ bbox: [1, 2, 3, 4], score: 0.9 }] });
+        return send(res, 200, { success: true, frame: body.frame, candidates: o.detectNone || o.detectNoneFor.indexOf(body.prompt) >= 0 ? [] : [{ bbox: [1, 2, 3, 4], score: 0.9 }] });
       }
       if ((m = p.match(/^\/api\/object\/([^/]+)\/choose$/))) return send(res, 200, { success: true });
       if ((m = p.match(/^\/api\/object\/([^/]+)\/compute_all$/))) {

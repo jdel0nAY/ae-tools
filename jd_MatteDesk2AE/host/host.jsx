@@ -192,6 +192,54 @@ function md2ae_buildMattes(a) {
     }
 }
 
+// Step 3: the Cryptomatte EXR sequence into the shot's folder and the <shot>_MATTES comp, as a switched-off layer
+// with AE's own Cryptomatte effect (adding the effect is not fatal: the EXR is the result).
+function md2ae_addCrypto(a) {
+    app.beginUndoGroup('jd_MatteDesk2AE: Cryptomatte');
+    try {
+        var f = new File(a.firstFile);
+        if (!f.exists) return md2ae_err('Cryptomatte file not found: ' + f.fsName);
+        var root = md2ae_findFolder('jd_MatteDesk2AE', app.project.rootFolder);
+        var folder = md2ae_findFolder(a.shot, root);
+        var mc = md2ae_findComp(a.shot + '_MATTES', folder);
+        if (!mc) return md2ae_err('The ' + a.shot + '_MATTES comp is gone. Compute the mattes again.');
+        var io = new ImportOptions(f);
+        io.sequence = true;
+        var item = app.project.importFile(io);
+        item.mainSource.conformFrameRate = a.fps;
+        item.name = a.shot + '_' + a.name;
+        item.parentFolder = folder;
+        item.comment = a.label;
+        var L = null, k;
+        for (k = 1; k <= mc.numLayers; k++) { if (mc.layer(k).name === a.name) { L = mc.layer(k); break; } }
+        if (L) {
+            var old = L.source;
+            L.replaceSource(item, false);
+            if (old && old !== item && old.usedIn.length === 0) old.remove();
+        } else {
+            L = mc.layers.add(item);
+            L.name = a.name;
+            L.moveToBeginning();
+            L.enabled = false;
+        }
+        L.startTime = (a.startFrame - a.firstFrame) / a.fps;
+        L.comment = a.label;
+        var fx = L.property('ADBE Effect Parade'), names = ['Cryptomatte', 'ADBE Cryptomatte'], found = false, effect = 'present';
+        for (k = 1; k <= fx.numProperties; k++) {
+            if (fx.property(k).matchName === names[0] || fx.property(k).matchName === names[1]) { found = true; }
+        }
+        for (k = 0; k < names.length && !found; k++) {
+            try { if (fx.canAddProperty(names[k])) { fx.addProperty(names[k]); found = true; effect = 'added'; } } catch (e1) { /* next name */ }
+        }
+        if (!found) effect = 'missing';
+        return md2ae_json({ ok: true, comp: mc.name, layer: L.name, effect: effect });
+    } catch (e) {
+        return md2ae_err('Host script error: ' + e.toString() + (e.line ? ' (line ' + e.line + ')' : ''));
+    } finally {
+        app.endUndoGroup();
+    }
+}
+
 function md2ae_findPlate(a) {
     var comp = app.project.itemByID(a.compId);
     if (!comp || !(comp instanceof CompItem)) return { error: 'The comp of the plate is gone (closed or deleted).' };

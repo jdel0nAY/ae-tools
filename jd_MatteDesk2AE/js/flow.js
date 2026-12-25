@@ -236,6 +236,29 @@ async function keyObject(client, object, frame, size, hooks, opts) {
   return name;
 }
 
+// SAM 3.1 found nothing at the clicks or for the prompt (our message or MatteDesk's own).
+function nothingFound(msg) {
+  return /found nothing|nie znalaz[łl] obiektu|SAM 3\.1 found none/i.test(String(msg || ''));
+}
+
+// Whole scene (design question 7): the default prompts, front first, because MatteDesk orders objects in the order
+// they are made (depth_order 0 = nearest): hair in front of person, sky at the back.
+const SCENE_PROMPTS = ['hair', 'person', 'car', 'tree', 'building', 'road', 'ground', 'sky'];
+
+// Prompt list text ("hair, person" or one per line) -> new object rows, skipping names the list already has.
+function sceneRows(text, objects) {
+  const have = {};
+  (objects || []).forEach(o => { have[safeName(o.name, 'object').toLowerCase()] = true; });
+  const rows = [];
+  String(text || '').split(/[,;\r\n]+/).map(t => t.trim()).filter(Boolean).forEach(p => {
+    const name = safeName(p, 'object');
+    if (have[name.toLowerCase()]) return;
+    have[name.toLowerCase()] = true;
+    rows.push({ name, prompt: p, positive: [], negative: [], scene: true });
+  });
+  return rows;
+}
+
 // What a key was made from; equal signatures = the same key, no need to send it again.
 function keySig(prompt, pos, neg, frame) {
   return JSON.stringify([String(prompt || '').trim(), pos || [], neg || [], frame]);
@@ -332,7 +355,7 @@ async function shotSteps(client, info, objects, settings, hooks, opts) {
   const h = hooksOf(hooks);
   const list = (objects || []).filter(o => o && (String(o.name || '').trim()));
   if (!list.length) throw new Error('Add an object first: a name and a prompt, or clicks on the plate.');
-  const names = list.map(o => safeName(o.name, 'object'));
+  let names = list.map(o => safeName(o.name, 'object'));
   const dup = names.find((n, i) => names.indexOf(n) !== i);
   if (dup) throw new Error('Two objects are called "' + dup + '". Give each one its own name.');
   // update: the objects were keyed and maybe refined in MatteDesk; recompute what is stale and export again,
@@ -349,15 +372,34 @@ async function shotSteps(client, info, objects, settings, hooks, opts) {
   const keyFrame = shot.range.first;   // the clicks are made on the first frame of the range
   if (update) {
     const have = ((await client.objects()).objects || []).map(x => x.name);
+    // whole-scene rows SAM found nothing for were never made: leave them out instead of stopping
+    const gone = list.filter((o, i) => o.scene && have.indexOf(names[i]) < 0).map(o => safeName(o.name, 'object'));
+    if (gone.length) { h.log('Not in this shot: ' + gone.join(', ') + ' (whole scene; left out).'); names = names.filter(n => gone.indexOf(n) < 0); }
     const missing = names.filter(n => have.indexOf(n) < 0);
     if (missing.length) throw new Error('Not in MatteDesk yet: ' + missing.join(', ') + '. Compute them first.');
   } else {
+    const before = ((await client.objects()).objects || []).map(x => x.name);
     for (const o of list) {
       if (h.isCancelled()) throw new Error('Cancelled.');
       if (o.keyed && !(o.positive || []).length && !String(o.prompt || '').trim()) continue;   // keyed from AE masks already
-      await keyObject(client, o, keyFrame, { width: info.width, height: info.height }, h, opts);
+      try {
+        await keyObject(client, o, keyFrame, { width: info.width, height: info.height }, h, opts);
+      } catch (e) {
+        // whole scene: "sky" in an interior finds nothing; that row is left out. The user's own objects still stop the run.
+        if (!o.scene || !nothingFound(e.message)) throw e;
+        const n = safeName(o.name, 'object');
+        h.log('No ' + (String(o.prompt || '').trim() || n) + ' in this shot: "' + n + '" left out (whole scene).');
+        names = names.filter(x => x !== n);
+        o.sentKey = null;
+        // made by this run and never keyed: delete it, or MatteDesk keeps an empty object (Update would compute it, and
+        // as a front object without a result it holds up the objects behind it)
+        if (before.indexOf(n) < 0 && client.deleteObject) {
+          await client.deleteObject(n).catch(err => h.log('Could not delete the empty "' + n + '" in MatteDesk: ' + err.message));
+        }
+      }
     }
   }
+  if (!names.length) throw new Error('SAM 3.1 found none of the objects in this shot.');
 
   const pings = [], steps = [], mattes = [];
   // Commercial-safe: always the SAM 3.1 core. Otherwise a new run makes MatAnyone2 edges; an update exports what is
@@ -399,7 +441,8 @@ async function shotSteps(client, info, objects, settings, hooks, opts) {
   for (const name of names) {
     const e = entries.find(x => x.name === name);
     if (!e || !e.matte) return finish(false, 'MatteDesk wrote no matte for "' + name + '".');
-    mattes.push({ name, pattern: e.matte, firstFile: frameFile(e.matte, shot.range.first), version: e.version || null, edgeMode: e.edge_mode || null });
+    mattes.push({ name, pattern: e.matte, firstFile: frameFile(e.matte, shot.range.first), version: e.version || null, edgeMode: e.edge_mode || null,
+      depth: typeof e.depth_order === 'number' ? e.depth_order : null });
   }
   return finish(true, null);
 
@@ -593,7 +636,7 @@ function pickMaskTarget(objects, active, masks) {
 }
 
 module.exports = {
-  pickMaskTarget,
+  pickMaskTarget, nothingFound, sceneRows, SCENE_PROMPTS,
   prepareShot, keyObject, keyFromMasks, maskPoints, keySig, modelsOfEdges, english,
   mattesArgs,
   sequencePattern, safeName, shotName, workDirFor, colorspaceFor, workRange, clampPoints, frameFile,

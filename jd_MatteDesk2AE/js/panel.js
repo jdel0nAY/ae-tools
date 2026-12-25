@@ -20,11 +20,12 @@
   var pathMod = req('path'), fs = req('fs');
   var md = req(pathMod.join(extDir, 'js', 'mdclient.js'));
   var flow = req(pathMod.join(extDir, 'js', 'flow.js'));
+  var crypto = req(pathMod.join(extDir, 'js', 'crypto.js'));
   var client = md.createClient();
 
   // Settings, kept per machine.
   var LS = 'jd.mattedesk2ae.settings';
-  var settings = { mdDir: '', commercialSafe: true };
+  var settings = { mdDir: '', commercialSafe: true, crypto: false, exrc: '', scenePrompts: '' };
   try { Object.assign(settings, JSON.parse(localStorage.getItem(LS) || '{}')); } catch (e) {}
   function saveSettings() { try { localStorage.setItem(LS, JSON.stringify(settings)); } catch (e) {} }
   if (!settings.mdDir) {   // first run: look in the usual install places
@@ -33,6 +34,20 @@
   }
   $('mdDir').value = settings.mdDir;
   $('mdDir').addEventListener('change', function () { settings.mdDir = $('mdDir').value.trim(); saveSettings(); });
+  $('exrc').value = settings.exrc;
+  $('exrc').addEventListener('change', function () { settings.exrc = $('exrc').value.trim(); saveSettings(); });
+  $('scenePrompts').value = settings.scenePrompts || flow.SCENE_PROMPTS.join(', ');
+  $('scenePrompts').addEventListener('change', function () { settings.scenePrompts = $('scenePrompts').value; saveSettings(); });
+  $('crypto').checked = !!settings.crypto;
+  $('crypto').addEventListener('change', function () { settings.crypto = $('crypto').checked; saveSettings(); });
+
+  // jd_exrc (jd_EXRCompiler's CLI): Settings path, else next to this panel in the ae-tools checkout (the panel folder
+  // may be a junction to it), else AE's ScriptUI Panels. Nothing is installed for it.
+  function exrcPath() {
+    var real = extDir;
+    try { real = fs.realpathSync(extDir); } catch (e) {}
+    return crypto.findExrc(crypto.exrcCandidates(settings.exrc, real, crypto.aeInstallDirs()));
+  }
 
   function host(call) {
     return new Promise(function (resolve, reject) {
@@ -144,6 +159,22 @@
     objects.push({ name: 'object' + n, prompt: '', positive: [], negative: [] });
     active = objects.length - 1;
     saveObjects(); renderObjects(); drawDots();
+  });
+
+  // Whole scene: one ordinary row per prompt (marked scene, so a prompt SAM finds nothing for is left out, not fatal).
+  $('sceneBtn').addEventListener('click', function () {
+    if (busy) return;
+    settings.scenePrompts = $('scenePrompts').value; saveSettings();
+    // the untouched default row "object1" (no prompt, no clicks) gives way to the scene rows
+    objects = objects.filter(function (o) { return o.prompt || o.positive.length || o.keyed || !/^object\d+$/.test(o.name); });
+    var rows = flow.sceneRows($('scenePrompts').value, objects);
+    if (!rows.length) { log('Whole scene: every prompt is already in the list.'); renderObjects(); return; }
+    objects = objects.concat(rows);
+    active = objects.length - rows.length;
+    saveObjects(); renderObjects(); drawDots(); refreshButtons();
+    var secs = layerInfo ? Math.round((layerInfo.frames || 0) * 2.3) : 0;   // measured: about 2.3 s per frame per object on a 2K plate
+    log('Whole scene: added ' + rows.map(function (r) { return r.name; }).join(', ') + '. ' + rows.length + ' objects to compute' +
+      (secs ? ', roughly ' + Math.round(rows.length * secs / 60) + ' min on this layer (about ' + Math.round(secs / 60) + ' min each).' : '.'));
   });
 
   // ---------------------------------------------------------------- plate still and clicks
@@ -313,7 +344,7 @@
     $('fill').style.width = '0%'; $('thumb').hidden = true; $('counts').textContent = '';
     var meter = flow.startStallMeter(250);
     var started = new Date();
-    var list = objects.map(function (o) { return { name: o.name, prompt: o.prompt, positive: o.positive.slice(), negative: o.negative.slice(), keyed: !!o.keyed, sentKey: o.sentKey || null }; });
+    var list = objects.map(function (o) { return { name: o.name, prompt: o.prompt, positive: o.positive.slice(), negative: o.negative.slice(), keyed: !!o.keyed, sentKey: o.sentKey || null, scene: !!o.scene }; });
     var hooks = {
       log: log,
       status: function (s) { $('step').textContent = s; },
@@ -338,6 +369,7 @@
         $('step').textContent = (update ? 'Updated' : 'Done') + ' in ' + res.seconds + ' s: ' + built.comp + ' with ' + built.objects.join(', ') +
           (built.newComp ? ' (layer switched off above the plate).' : ' (sources swapped in place).');
         log('Mattes in ' + built.comp + ' (' + res.label + ').');
+        if (settings.crypto && !cancelled) return addCryptomatte(res, built);
       });
     }).catch(function (e) {
       $('step').textContent = 'Stopped: ' + e.message;
@@ -445,10 +477,57 @@
     });
   }
 
+  // Step 3: one Cryptomatte EXR from the mattes just brought in, into <shot>_MATTES. A failure here keeps the mattes.
+  function addCryptomatte(res, built) {
+    var exe = exrcPath();
+    if (!exe) {
+      var msg = 'Cryptomatte skipped: jd_exrc.exe (jd_EXRCompiler) not found. Set its path under Settings.';
+      log(msg); built.crypto = { ok: false, error: msg }; $('step').textContent += ' ' + msg;
+      return null;
+    }
+    var doneText = $('step').textContent;
+    var hooks = {
+      log: log,
+      status: function (s) { $('step').textContent = s; },
+      progress: function (n, total) { showProgress({ done: n, total: total, label: 'Cryptomatte', unit: 'frames', elapsed_s: 0 }); },
+      isCancelled: function () { return cancelled; }
+    };
+    log('Cryptomatte with ' + exe + '.');
+    var order = res.mattes.slice().sort(function (x, y) { return (x.depth == null ? 1e9 : x.depth) - (y.depth == null ? 1e9 : y.depth); })
+      .map(function (m) { return m.name; });
+    if (order.join() !== res.mattes.map(function (m) { return m.name; }).join()) {
+      log('Front to back in MatteDesk: ' + order.join(', ') + ' (not the list order; MatteDesk keeps the order objects were made in).');
+    }
+    return crypto.makeCryptomatte({ exe: exe, workDir: res.workDir, shot: res.shot, range: res.range, mattes: res.mattes }, hooks).then(function (c) {
+      built.crypto = { ok: c.ok, error: c.error, code: c.code, seconds: c.seconds, frames: c.frames, total: c.total,
+        firstFile: c.firstFile, objects: c.objects, background: c.background, exe: exe };
+      if (!c.ok) {
+        log('Cryptomatte: ' + c.error + ' Log: ' + c.logFile);
+        $('step').textContent = doneText + ' Cryptomatte not made: ' + c.error;
+        return null;
+      }
+      var args = { shot: res.shot, name: crypto.CRYPTO_NAME, firstFile: c.firstFile, fps: layerInfo.fps,
+        startFrame: res.range.first, firstFrame: res.firstFrame, label: flow.mattesArgs(layerInfo, res).label };
+      return host('md2ae_addCrypto(' + JSON.stringify(args) + ')').then(function (r) {
+        var a = JSON.parse(r);
+        built.crypto.ae = a;
+        if (!a.ok) throw new Error(a.error);
+        log('Cryptomatte in ' + a.comp + ' (' + c.frames + ' frames, ' + c.seconds + ' s; objects ' + c.objects.join(', ') +
+          ', "' + c.background + '" = rest of frame)' + (a.effect === 'missing' ? '; add the Cryptomatte effect by hand.' : '.'));
+        $('step').textContent = doneText + ' Cryptomatte added (layer ' + a.layer + ', switched off).';
+      }).catch(function (e) {
+        // the mattes are in: a Cryptomatte that did not reach AE is not a failed run
+        built.crypto.ok = false; built.crypto.error = e.message;
+        log('Cryptomatte made (' + c.firstFile + ') but not added in After Effects: ' + e.message);
+        $('step').textContent = doneText + ' Cryptomatte not added in After Effects: ' + e.message;
+      });
+    });
+  }
+
   // Run report: what ran, which models, how responsive AE stayed.
   function writeReport(res, built, stall, list, started) {
     var report = {
-      tool: 'jd_MatteDesk2AE', step: 2, update: !!res.update, started: started.toISOString(), finished: new Date().toISOString(),
+      tool: 'jd_MatteDesk2AE', step: 3, update: !!res.update, started: started.toISOString(), finished: new Date().toISOString(),
       mattedesk: mdVersion, ok: res.ok, error: res.error, seconds: res.seconds,
       commercialSafe: res.commercialSafe, source: res.source, models: res.models, label: res.label,
       range: res.range, objects: list, steps: res.steps, mattes: res.mattes, ae: built,

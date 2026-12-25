@@ -31,11 +31,19 @@
     <div class="row head"><label>Objects</label><button type="button" id="addObj" class="small">+ Object</button></div>
     <div id="objs"></div>
     <button type="button" id="maskBtn" class="small" title="Use the masks drawn on the plate layer, at the current time, as the selected object's key">Key from AE masks</button>
+    <details id="sceneBox">
+      <summary>Whole scene</summary>
+      <label for="scenePrompts">Prompts, front first (comma or one per line)</label>
+      <textarea id="scenePrompts" rows="2" spellcheck="false"></textarea>
+      <button type="button" id="sceneBtn" class="small" title="Add one object per prompt; prompts SAM 3.1 finds nothing for are left out when computing">Add to objects</button>
+      <div class="muted">Each object is computed on its own (minutes per object on a long shot). Tick <i>Also make a Cryptomatte</i> for one EXR with every object plus the rest of the frame.</div>
+    </details>
   </section>
 
   <section>
     <label class="check"><input type="checkbox" id="safe" checked> Commercial-safe</label>
     <div id="safeNote" class="muted"></div>
+    <label class="check" title="After the mattes come in, build one Cryptomatte EXR from them with jd_EXRCompiler (objects front first, plus &quot;rest&quot; for the rest of the frame)"><input type="checkbox" id="crypto"> Also make a Cryptomatte</label>
   </section>
 
   <section class="row">
@@ -67,6 +75,8 @@
     <summary>Settings</summary>
     <label for="mdDir">MatteDesk folder</label>
     <input id="mdDir" type="text" spellcheck="false">
+    <label for="exrc">jd_exrc.exe (jd_EXRCompiler), blank = find it</label>
+    <input id="exrc" type="text" spellcheck="false">
   </details>
 
   <pre id="log" class="mono"></pre>

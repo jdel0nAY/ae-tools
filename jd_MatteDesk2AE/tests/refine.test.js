@@ -188,3 +188,62 @@ test('pickMaskTarget: a mask named after an object keys that object', () => {
 test('explain: a cancel reads just "Cancelled."', () => {
   assert.strictEqual(flow.explain('Przerwane przez użytkownika'), 'Cancelled.');
 });
+
+test('sceneRows: default prompts front first, one row per prompt, names already in the list skipped', () => {
+  assert.deepStrictEqual(flow.SCENE_PROMPTS, ['hair', 'person', 'car', 'tree', 'building', 'road', 'ground', 'sky']);
+  const rows = flow.sceneRows('hair, Person\nsky; car ;; ', [{ name: 'car' }]);
+  assert.deepStrictEqual(rows.map(r => [r.name, r.prompt, r.scene]), [['hair', 'hair', true], ['Person', 'Person', true], ['sky', 'sky', true]]);
+  assert.deepStrictEqual(flow.sceneRows('hair, hair', []).length, 1);
+});
+
+test('Whole scene: a prompt SAM finds nothing for is left out; the rest computes and exports front first', () =>
+  withMock({ frames: 4, frameMs: 2, detectNoneFor: ['sky'] }, async (m, client) => {
+    const logs = [];
+    const res = await flow.runShot(client, Object.assign({}, INFO, { frames: 4, outPoint: 4 / 24 }),
+      flow.sceneRows('hair, person, sky', []), { commercialSafe: true }, { log: s => logs.push(s) }, { pollMs: 10 });
+    assert.strictEqual(res.ok, true, res.error);
+    assert.deepStrictEqual(res.mattes.map(x => [x.name, x.depth]), [['hair', 0], ['person', 1]]);
+    assert.deepStrictEqual(reqs(m, 'POST', /^\/api\/export$/)[0].body.objects, ['hair', 'person']);
+    assert.strictEqual(reqs(m, 'POST', /compute_all$/).length, 2);
+    assert.ok(logs.some(l => /No sky in this shot: "sky" left out/.test(l)), logs.join('\n'));
+    assert.deepStrictEqual(res.sentKeys.map(Boolean), [true, true, false]);
+  }));
+
+test('Whole scene: your own object that finds nothing still stops the run; all scene prompts missing stops too', () =>
+  withMock({ frames: 4, frameMs: 2, detectNoneFor: ['ghost', 'sky'] }, async (m, client) => {
+    const info = Object.assign({}, INFO, { frames: 4, outPoint: 4 / 24 });
+    await assert.rejects(flow.runShot(client, info, [{ name: 'ghost', prompt: 'ghost', positive: [], negative: [] }], {}, {}, { pollMs: 10 }),
+      /found nothing for "ghost"/);
+    await assert.rejects(flow.runShot(client, info, flow.sceneRows('sky', []), {}, {}, { pollMs: 10 }), /found none of the objects/);
+  }));
+
+test('Whole scene update: rows never made in MatteDesk are left out, not "compute them first"', () =>
+  withMock({ frames: 4, frameMs: 2 }, async (m, client) => {
+    m.st.objects.push({ name: 'person', prompts: ['person'] });
+    const res = await flow.runShot(client, Object.assign({}, INFO, { frames: 4, outPoint: 4 / 24 }),
+      flow.sceneRows('person, sky', []), { update: true, commercialSafe: true }, {}, { pollMs: 10 });
+    assert.strictEqual(res.ok, true, res.error);
+    assert.deepStrictEqual(res.mattes.map(x => x.name), ['person']);
+  }));
+
+test('Whole scene: Compute deletes the empty object it made for a prompt not found, so Update works after it', () =>
+  withMock({ frames: 4, frameMs: 2, detectNoneFor: ['hair'] }, async (m, client) => {
+    const info = Object.assign({}, INFO, { frames: 4, outPoint: 4 / 24 });
+    const rows = flow.sceneRows('hair, person', []);
+    let res = await flow.runShot(client, info, rows, { commercialSafe: true }, {}, { pollMs: 10 });
+    assert.strictEqual(res.ok, true, res.error);
+    assert.deepStrictEqual(m.st.objects.map(o => o.name), ['person']);
+    assert.strictEqual(reqs(m, 'DELETE', /^\/api\/object\/hair$/).length, 1);
+    res = await flow.runShot(client, info, rows, { update: true, commercialSafe: true }, {}, { pollMs: 10 });
+    assert.strictEqual(res.ok, true, res.error);
+    assert.deepStrictEqual(res.mattes.map(x => x.name), ['person']);
+  }));
+
+test('Whole scene: an object that was already in MatteDesk is never deleted', () =>
+  withMock({ frames: 4, frameMs: 2, detectNoneFor: ['sky'] }, async (m, client) => {
+    m.st.objects.push({ name: 'sky', prompts: ['sky'] });
+    const res = await flow.runShot(client, Object.assign({}, INFO, { frames: 4, outPoint: 4 / 24 }),
+      flow.sceneRows('person, sky', []), { commercialSafe: true }, {}, { pollMs: 10 });
+    assert.strictEqual(res.ok, true, res.error);
+    assert.strictEqual(reqs(m, 'DELETE', /^\/api\/object\//).length, 0);
+  }));

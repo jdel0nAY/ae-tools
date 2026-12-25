@@ -16,7 +16,18 @@ at the current time, into SAM 3.1 clicks for the selected object (include clicks
 exclude clicks inside Subtract masks and just outside the masks), so SAM draws the real outline; a rough shape
 around the object is enough. On the first frame the clicks show on the plate and can be edited. Before a run the
 panel checks Windows' free memory and offers to purge After Effects' image caches when it is low.
-Cryptomatte and the "not the original plate" prerender come in later steps.
+Step 3: tick **Also make a Cryptomatte** and the run ends by building one Cryptomatte EXR sequence from the
+mattes with [jd_EXRCompiler](../jd_EXRCompiler)'s `jd_exrc` (objects front first in priority mode, plus a `rest`
+object for the rest of the frame), checked against the Cryptomatte spec frame by frame. It lands in
+`_md2ae/<shot>/cryptomatte/` and in `<shot>_MATTES` as a switched-off `CryptoMatte` layer with After Effects'
+own Cryptomatte effect, ready to pick objects. The panel finds `jd_exrc.exe` next to it in an ae-tools checkout or
+in After Effects' ScriptUI Panels folder, or you set its path under Settings.
+**Whole scene** (under Objects, closed by default) adds one object per prompt from an editable list, front first
+(default: hair, person, car, tree, building, road, ground, sky; MatteDesk orders objects in the order they are
+made, so hair sits in front of person). A prompt SAM 3.1 finds nothing for is left out of the run instead of
+stopping it; your own objects still stop the run. Each prompt gives one object, the first match SAM finds (two
+people need two clicked objects). Every object is computed on its own, so a whole scene takes many minutes.
+The "not the original plate" prerender comes in a later step.
 
 ## How it works
 
@@ -27,6 +38,8 @@ Cryptomatte and the "not the original plate" prerender come in later steps.
 - `js/flow.js` is the Compute flow (open or create the shot, set the frame range, key each object from its
   clicks or its prompt, compute them one by one, then one export for all, so front objects are subtracted from
   the ones behind as in MatteDesk). It has no DOM or AE code, so it is tested in plain Node against `tests/mock_mattedesk.js`.
+- `js/crypto.js` writes a `jd_exrc` job file and runs it as a child process, reading its JSON progress lines;
+  Cancel stops only that process. Tested with a fake CLI (`tests/fake_exrc.js`) and, when a build is present, the real one.
 - MatteDesk projects go in a `_md2ae` folder next to the footage.
 
 ## Requirements
