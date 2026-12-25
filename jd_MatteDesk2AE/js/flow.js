@@ -227,7 +227,10 @@ async function keyObject(client, object, frame, size, hooks, opts) {
     const r = await whenComfyReady(() => client.setPoints(name, frame, { positive: pos, negative: neg, prompt: prompt || null }), h, o.comfyWaitMs, o.comfyEveryMs);
     if (r.empty) throw new Error(explain(r.detail || ('SAM 3.1 found nothing for "' + name + '".')));
     if (r.kept) h.log('Frame ' + frame + ' of "' + name + '" keeps its ' + r.kept + ' key from MatteDesk; the clicks were stored next to it.');
-    else h.log('"' + name + '" keyed from the clicks on frame ' + frame + '.');
+    else {
+      h.log('"' + name + '" keyed from the clicks on frame ' + frame + '.');
+      await cutKey(client, name, frame, object.cuts, pos, neg, h);
+    }
   } else {
     h.status('Finding "' + prompt + '" on frame ' + frame + '…');
     const det = await whenComfyReady(() => client.detect(name, frame, prompt), h, o.comfyWaitMs, o.comfyEveryMs)
@@ -236,9 +239,23 @@ async function keyObject(client, object, frame, size, hooks, opts) {
     if (!n) throw new Error('MatteDesk found nothing for "' + prompt + '" on frame ' + frame + '. Try another prompt, or click on the object.');
     await client.choose(name, frame, 0);
     h.log(n + ' candidate(s) for "' + prompt + '"; the first one is the key on frame ' + frame + '.');
+    await cutKey(client, name, frame, object.cuts, pos, neg, h);
   }
   object.sentKey = sig;
   return name;
+}
+
+// Cut the Subtract masks out of the frame's key. An exclude click only hints: SAM 3.1 may keep most of the area. MatteDesk
+// takes a key as it is on its own frame and tracks the other frames from it. cuts: { frame, polygons: [[[x, y], ...], ...] }.
+async function cutKey(client, name, frame, cuts, pos, neg, h) {
+  if (!cuts || cuts.frame !== frame || !(cuts.polygons || []).length) return;
+  try {
+    await client.saveKey(name, frame, { source: 'core', polygons: cuts.polygons.map(p => ({ mode: 'remove', p })), positive: pos, negative: neg });
+  } catch (e) {
+    if (/Pusta maska klucza/i.test(e.message)) throw new Error('The Subtract masks leave nothing of "' + name + '" on frame ' + frame + '. Make them smaller, or move them.');
+    throw e;
+  }
+  h.log(cuts.polygons.length + ' Subtract mask(s) cut out of the key of "' + name + '" on frame ' + frame + '.');
 }
 
 // SAM 3.1 found nothing at the clicks or for the prompt (our message or MatteDesk's own).
@@ -508,6 +525,7 @@ async function runCompute(client, info, object, hooks, opts) {
 // masks: [{ name, mode: 'add' | 'remove', points: [[x, y], ...] }] in plate pixels.
 // Include clicks: up to 3 points deep inside the Add masks (and outside every Subtract mask), spread apart.
 // Exclude clicks: the deepest point of each Subtract mask, and one just outside each side of the Add masks' box.
+// keyFromMasks also cuts the Subtract masks out of the key SAM made (cutKey).
 function insidePoly(x, y, p) {
   let c = false;
   for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
@@ -608,7 +626,9 @@ async function keyFromMasks(client, shot, object, maskData, hooks, size, opts) {
   if (r.empty) throw new Error(explain(r.detail || ('SAM 3.1 found nothing inside the masks for "' + name + '".')));
   h.log('"' + name + '" keyed on frame ' + frame + ' from ' + pts.positive.length + ' include / ' + pts.negative.length +
     ' exclude click(s) taken from the AE masks.');
-  return { name, frame, positive: pts.positive, negative: pts.negative, sentKey: keySig(prompt, pts.positive, pts.negative, frame) };
+  const cuts = { frame, polygons: maskData.masks.filter(m => m.mode === 'remove' && (m.points || []).length >= 3).map(m => m.points) };
+  await cutKey(client, name, frame, cuts, pts.positive, pts.negative, h);
+  return { name, frame, positive: pts.positive, negative: pts.negative, cuts, sentKey: keySig(prompt, pts.positive, pts.negative, frame) };
 }
 
 // What md2ae_buildMattes (host.jsx) gets, as an object literal: ExtendScript has no JSON.parse, so the panel calls

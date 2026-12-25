@@ -14,7 +14,8 @@ mattes keep working; objects that are already current in MatteDesk are not compu
 clicks and prompt did not change keeps its key. **Key from AE masks** turns the closed masks drawn on the plate layer,
 at the current time, into SAM 3.1 clicks for the selected object (include clicks deep inside Add or None masks,
 exclude clicks inside Subtract masks and just outside the masks), so SAM draws the real outline; a rough shape
-around the object is enough. On the first frame the clicks show on the plate and can be edited. Before a run the
+around the object is enough. Subtract masks are also cut out of that frame's key exactly as drawn. MatteDesk tracks
+the other frames from it, so if the area comes back later, key from the masks again at that time. On the first frame the clicks show on the plate and can be edited. Before a run the
 panel checks Windows' free memory and offers to purge After Effects' image caches when it is low.
 Step 3: tick **Also make a Cryptomatte** and the run ends by building one Cryptomatte EXR sequence from the
 mattes with [jd_EXRCompiler](../jd_EXRCompiler)'s `jd_exrc` (objects front first in priority mode, plus a `rest`

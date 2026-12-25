@@ -262,3 +262,39 @@ test('Progress reads that fail now and then are logged once per job', () =>
     assert.ok(m.st.jobReads > 6, 'reads: ' + m.st.jobReads);
     assert.strictEqual(logs.filter(l => /Progress read failed/.test(l)).length, 1, logs.join('\n'));
   }));
+
+const BOX = [[400, 200], [800, 200], [800, 500], [400, 500]], HOLE = [[550, 300], [650, 300], [650, 400], [550, 400]];
+const SIZE = { width: 1280, height: 720 };
+
+test('keyFromMasks cuts every Subtract mask out of the key SAM made', () =>
+  withMock({}, async (m, client) => {
+    const k = await flow.keyFromMasks(client, SHOT, { name: 'car', prompt: 'car' },
+      { frameIndex: 4, masks: [{ mode: 'add', points: BOX }, { mode: 'remove', points: HOLE }] }, {}, SIZE);
+    const order = m.st.requests.filter(r => /\/(points|keys)\//.test(r.path)).map(r => r.path);
+    assert.deepStrictEqual(order, ['/api/object/car/points/5', '/api/object/car/keys/5']);
+    const cut = reqs(m, 'POST', /\/keys\/5$/)[0].body;
+    assert.strictEqual(cut.source, 'core', 'the cut starts from the frame\'s own key');
+    assert.deepStrictEqual(cut.polygons, [{ mode: 'remove', p: HOLE }]);
+    assert.deepStrictEqual([cut.positive, cut.negative], [k.positive, k.negative]);
+    assert.deepStrictEqual(k.cuts, { frame: 5, polygons: [HOLE] });
+  }));
+
+test('new clicks on the first frame make a new key: the cuts are laid on it again, on their own frame only', () =>
+  withMock({}, async (m, client) => {
+    const o = { name: 'car', prompt: 'car', positive: [[450, 250]], negative: [], cuts: { frame: 1, polygons: [HOLE] } };
+    await flow.keyObject(client, o, 1, SIZE, {});
+    assert.strictEqual(reqs(m, 'POST', /\/car\/keys\/1$/).length, 1);
+    await flow.keyObject(client, o, 1, SIZE, {});   // unchanged: no new key, no second cut
+    assert.strictEqual(reqs(m, 'POST', /\/car\/keys\//).length, 1);
+    await flow.keyObject(client, o, 3, SIZE, {});   // the layer was trimmed: the cut belongs to another frame
+    assert.strictEqual(reqs(m, 'POST', /\/car\/keys\//).length, 1);
+    const p = { name: 'bus', prompt: 'bus', positive: [], negative: [], cuts: { frame: 1, polygons: [HOLE] } };
+    await flow.keyObject(client, p, 1, SIZE, {});   // keyed from the prompt alone
+    assert.strictEqual(reqs(m, 'POST', /\/bus\/keys\/1$/).length, 1);
+  }));
+
+test('Subtract masks that cover the whole object stop with a clear message', () =>
+  withMock({ cutsAll: true }, async (m, client) => {
+    await assert.rejects(flow.keyFromMasks(client, SHOT, { name: 'car' },
+      { frameIndex: 0, masks: [{ mode: 'add', points: BOX }, { mode: 'remove', points: HOLE }] }, {}, SIZE), /Subtract masks leave nothing of "car"/);
+  }));

@@ -15,7 +15,7 @@ function start(opts) {
   // coreDone: objects whose stage strip says the core is current. dieOnCompute: the server dies mid compute_all (MemoryError).
   // stall: [{ path: RegExp, ms }], the first request to each path is answered that much later (MatteDesk 0.72 goes quiet
   // for a while after it opens a new shot).
-  const o = Object.assign({ stall: [], frames: 20, frameMs: 40, busy: false, detectNone: false, detectErrors: [], pointsEmpty: false,
+  const o = Object.assign({ cutsAll: false, stall: [], frames: 20, frameMs: 40, busy: false, detectNone: false, detectErrors: [], pointsEmpty: false,
     finalizeError: null, activeStale: false, activeEdge: null, firstFrame: 1001, width: 1280, height: 720, coreDone: [], dieOnCompute: false, keptKinds: {}, detectNoneFor: [], dropEveryOtherJobs: false }, opts || {});
   const detectErrors = o.detectErrors.slice();
   const st = { jobs: [], nextId: 1, objects: [], requests: [], cancel: false, opened: null, workArea: null, keys: {} };
@@ -93,7 +93,9 @@ function start(opts) {
         return send(res, 200, { success: true });
       }
       if ((m = p.match(/^\/api\/object\/([^/]+)\/keys\/(\d+)$/)) && req.method === 'POST') {
-        if (!(body.polygons || []).some(q => q.mode === 'add')) return send(res, 400, { detail: 'Pusta maska klucza' });
+        // a base mask (core | preview) stands on its own; an empty one needs an Add polygon. cutsAll: the cuts leave nothing.
+        const kept = body.source === 'core' && st.keys[decodeURIComponent(m[1])];
+        if (o.cutsAll || (!kept && !(body.polygons || []).some(q => q.mode === 'add'))) return send(res, 400, { detail: 'Pusta maska klucza' });
         st.keys[decodeURIComponent(m[1])] = { frame: +m[2], kind: 'polygon' };
         return send(res, 200, { success: true, key: { frame: +m[2], author: 'user', kind: 'polygon' } });
       }
@@ -123,7 +125,10 @@ function start(opts) {
         if (o.detectNoneFor.indexOf(body.prompt) >= 0) return send(res, 409, { detail: 'SAM 3.1 nie powiódł się: Błąd w węźle SaveImage: index 0 is out of bounds for dimension 0 with size 0' });
         return send(res, 200, { success: true, frame: body.frame, candidates: o.detectNone ? [] : [{ bbox: [1, 2, 3, 4], score: 0.9 }] });
       }
-      if ((m = p.match(/^\/api\/object\/([^/]+)\/choose$/))) return send(res, 200, { success: true });
+      if ((m = p.match(/^\/api\/object\/([^/]+)\/choose$/))) {
+        st.keys[decodeURIComponent(m[1])] = { frame: body.frame, kind: 'mask' };
+        return send(res, 200, { success: true });
+      }
       if ((m = p.match(/^\/api\/object\/([^/]+)\/compute_all$/))) {
         const name = decodeURIComponent(m[1]);
         const j = { id: st.nextId++, kind: 'compute_all', label: 'Przelicz nieaktualne: ' + name, state: 'running', step: 'rdzeń', done: 0, total: st.workArea ? st.workArea[1] - st.workArea[0] + 1 : o.frames, unit: 'frames', obj: name, started: Date.now() / 1000 };

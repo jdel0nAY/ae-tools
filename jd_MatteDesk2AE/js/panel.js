@@ -124,6 +124,9 @@
   }
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
 
+  // Subtract masks cut out of the first frame's key; kept with the object, so a new key gets them again
+  function hasCuts(o) { return !!(o.cuts && o.cuts.polygons.length); }
+
   function renderObjects() {
     var box = $('objs');
     box.innerHTML = '';
@@ -137,7 +140,7 @@
       prompt.spellcheck = false; prompt.setAttribute('aria-label', 'Prompt for ' + (o.name || 'object'));
       prompt.addEventListener('input', function () { o.prompt = prompt.value; saveObjects(); });
       var pts = el('span', 'pts mono', (o.positive.length ? o.positive.length + '+' : '') + (o.negative.length ? ' ' + o.negative.length + '−' : '') +
-        (o.keyed ? ' mask' : ''));
+        (o.keyed ? ' mask' : '') + (hasCuts(o) ? ' cut' : ''));
       var chk = el('button', 'small chk', 'Check'); chk.type = 'button';
       chk.title = 'Ask MatteDesk for this object on the first frame and show its outline';
       chk.addEventListener('click', function (ev) { ev.stopPropagation(); checkObject(o); });
@@ -200,6 +203,7 @@
         c.addEventListener('click', function (ev) {
           ev.stopPropagation();
           o[kind[0]].splice(j, 1);
+          if (!o.positive.length && !o.negative.length) o.cuts = null;   // all clicks removed = start over
           saveObjects(); renderObjects(); drawDots();
         });
         svg.appendChild(c);
@@ -346,7 +350,7 @@
     $('fill').style.width = '0%'; $('thumb').hidden = true; $('counts').textContent = '';
     var meter = flow.startStallMeter(250);
     var started = new Date();
-    var list = objects.map(function (o) { return { name: o.name, prompt: o.prompt, positive: o.positive.slice(), negative: o.negative.slice(), keyed: !!o.keyed, sentKey: o.sentKey || null, scene: !!o.scene }; });
+    var list = objects.map(function (o) { return { name: o.name, prompt: o.prompt, positive: o.positive.slice(), negative: o.negative.slice(), keyed: !!o.keyed, sentKey: o.sentKey || null, cuts: o.cuts || null, scene: !!o.scene }; });
     var hooks = {
       log: log,
       status: function (s) { $('step').textContent = s; },
@@ -422,7 +426,7 @@
       return flow.keyFromMasks(client, shot, o, mk, h, { width: layerInfo.width, height: layerInfo.height });
     }).then(function (k) {
       o.keyed = true;
-      if (k.frame === shot.range.first) { o.positive = k.positive; o.negative = k.negative; o.sentKey = k.sentKey; drawDots(); }
+      if (k.frame === shot.range.first) { o.positive = k.positive; o.negative = k.negative; o.sentKey = k.sentKey; o.cuts = k.cuts; drawDots(); }
       saveObjects(); renderObjects();
       return client.frameImage(k.frame).then(function (still) {
         return client.objectKeyMask(k.name, k.frame).then(function (mask) { return tintPlate(still, mask); });
